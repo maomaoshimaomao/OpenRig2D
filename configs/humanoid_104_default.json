@@ -1,0 +1,163 @@
+{
+  "schema_version": 1,
+  "character_name": "Humanoid_104_Template",
+  "description": "Externalized humanoid landmarks, 3D head-dome, body/skirt/chest-jelly physics tuning, blend modes, and 4-outfit wardrobe definitions.",
+  "canvas": {
+    "width": 1280.0,
+    "height": 2048.0
+  },
+  "skull": {
+    "u0": 633.0,
+    "v0": 265.0,
+    "v_center": 278.0,
+    "v_pivot": 305.0,
+    "head_roll_pivot": [638.0, 412.0],
+    "head_roll_max_deg": 17.5,
+    "orbit_left": [587.7, 291.2],
+    "orbit_right": [673.4, 290.0],
+    "mouth_center": [633.5, 349.1],
+    "glasses_parallax_px": [3.4, -1.8],
+    "dome_yaw_far_compress": -0.105,
+    "dome_yaw_near_open": 0.025,
+    "dome_yaw_shift_px": 4.5,
+    "dome_diagonal_cross": 0.040
+  },
+  "body_pivots": {
+    "pelvis": [638.0, 860.0],
+    "torso_roll": [638.0, 726.0],
+    "hip_left": [564.0, 860.0],
+    "knee_left": [568.0, 1340.0],
+    "ankle_left": [576.0, 1852.0],
+    "hip_right": [712.0, 860.0],
+    "knee_right": [708.0, 1340.0],
+    "ankle_right": [700.0, 1852.0],
+    "shoulder_left": [496.0, 488.0],
+    "elbow_left": [386.0, 756.0],
+    "wrist_left": [304.0, 922.0],
+    "shoulder_right": [780.0, 488.0],
+    "elbow_right": [890.0, 756.0],
+    "wrist_right": [972.0, 922.0]
+  },
+  "body_and_skirt_tuning": {
+    "waist_lock_y": 605.0,
+    "hip_body_x_shift_px": 6.5,
+    "skirt_warp_body_z_deg": 1.45,
+    "skirt_phys_sway_x_px": 15.0,
+    "skirt_phys_bounce_y_px": 4.5,
+    "skirt_phys_pin_top_frac": 0.20,
+    "skirt_phys_bend_pow": 1.80,
+    "chest_bow_phys_sway_x_px": 12.5,
+    "chest_bow_phys_bounce_y_px": 5.5,
+    "sleeve_phys_sway_x_px": 9.5
+  },
+  "chest_jelly": {
+    "mound_left": [566.0, 576.0],
+    "mound_right": [708.0, 576.0],
+    "cleavage_x": 638.0,
+    "sigma_xy": [64.0, 54.0],
+    "bridge_weight": 0.62,
+    "bridge_xy": [638.0, 570.0],
+    "bridge_sigma_xy": [44.0, 48.0],
+    "collar_lock_y": 462.0,
+    "waist_hard_lock_y": 638.0,
+    "bounce_down_px": 11.5,
+    "bounce_up_px": 9.0,
+    "sway_x_px": 10.5,
+    "breath_lift_px": -3.4,
+    "subdiv_y_range": [445.0, 655.0]
+  },
+  "blend_modes": {
+    "multiply_meshes": [
+      "HairCastShadow_OnFace",
+      "Face3D_TurnShade",
+      "Nose_3DShadow",
+      "UnderJaw_AnatomicalBand",
+      "SkirtHemShadow_L",
+      "SkirtHemShadow_R",
+      "SleeveShadow_L",
+      "SleeveShadow_R"
+    ],
+    "add_meshes": [
+      "HairAngelRing_Spec",
+      "eye_screen_left_highlight",
+      "eye_screen_right_highlight"
+    ],
+    "angel_ring_base_opacity": 0.72
+  },
+  "wardrobe": {
+    "step_keys": [0.0, 0.45, 0.55, 1.0, 1.45, 1.55, 2.0, 2.45, 2.55, 3.0],
+    "outfits": {
+      "0": {
+        "name": "SchoolUniform",
+        "label_cn": "校服默认",
+        "blocks_arm_pose": false,
+        "meshes": [
+          "Mesh_shirt_torso",
+          "Mesh_collar",
+          "Collar_BackPanel",
+          "Mesh_school_emblem",
+          "Mesh_chest_bow",
+          "Mesh_sleeve_screen_left",
+          "SleeveShadow_L",
+          "Mesh_skirt",
+          "Mesh_skirt_lining_back",
+          "SkirtHemShadow_L",
+          "SkirtHemShadow_R"
+        ]
+      },
+      "1": {
+        "name": "HomeCasual",
+        "label_cn": "居家常服",
+        "blocks_arm_pose": true,
+        "meshes": [
+          "Outfit1_Top",
+          "Outfit1_Sleeve_L",
+          "Outfit1_Sleeve_R",
+          "Outfit1_Bottom"
+        ]
+      },
+      "2": {
+        "name": "Pajamas",
+        "label_cn": "甜美睡衣",
+        "blocks_arm_pose": true,
+        "meshes": [
+          "Outfit2_Top",
+          "Outfit2_Sleeve_L",
+          "Outfit2_Sleeve_R",
+          "Outfit2_Bottom"
+        ]
+      },
+      "3": {
+        "name": "Sportswear",
+        "label_cn": "活力运动装",
+        "blocks_arm_pose": true,
+        "meshes": [
+          "Outfit3_Top",
+          "Outfit3_Sleeve_L",
+          "Outfit3_Sleeve_R",
+          "Outfit3_Bottom"
+        ]
+      }
+    },
+    "accessories": [
+      {
+        "param": "ParamAccRibbon",
+        "label_cn": "发饰蝴蝶结",
+        "default": 1.0,
+        "meshes": ["hair_ribbon_knot", "hair_ribbon_tails"]
+      },
+      {
+        "param": "ParamAccGlasses",
+        "label_cn": "香槟金眼镜",
+        "default": 0.0,
+        "meshes": ["Acc_Glasses"]
+      },
+      {
+        "param": "ParamAccCatEars",
+        "label_cn": "猫耳发箍",
+        "default": 0.0,
+        "meshes": ["Acc_CatEars"]
+      }
+    ]
+  }
+}

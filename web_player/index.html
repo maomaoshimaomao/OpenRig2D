@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>OpenRig2D · Zero-Install WebGL2 Puppet Studio</title>
+  <style>
+    :root {
+      --bg: #0f1522;
+      --panel: rgba(16, 24, 40, 0.84);
+      --border: rgba(148, 163, 184, 0.22);
+      --accent: #60a5fa;
+      --accent2: #a78bfa;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+    body.obs-mode { background: transparent !important; }
+    #stage { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
+    #stage:active { cursor: grabbing; }
+    .hud { position: fixed; z-index: 10; backdrop-filter: blur(12px); background: var(--panel); border: 1px solid var(--border); border-radius: 14px; }
+    body.obs-mode .hud, body.obs-mode #camPreview { display: none !important; }
+    #topbar { top: 14px; left: 14px; right: 14px; height: 48px; display: flex; align-items: center; justify-content: space-between; padding: 0 16px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; }
+    .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: rgba(96, 165, 250, 0.16); color: #93c5fd; border: 1px solid rgba(96, 165, 250, 0.32); }
+    .actions { display: flex; align-items: center; gap: 8px; }
+    button { background: rgba(30, 41, 59, 0.85); color: var(--text); border: 1px solid var(--border); border-radius: 9px; padding: 6px 11px; font-size: 12px; cursor: pointer; transition: 0.15s; }
+    button:hover { border-color: var(--accent); background: rgba(51, 65, 85, 0.9); }
+    button.active { background: linear-gradient(135deg, #2563eb, #7c3aed); border-color: transparent; color: #fff; }
+    #leftPanel { top: 74px; left: 14px; bottom: 14px; width: 270px; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 14px; }
+    #rightPanel { top: 74px; right: 14px; bottom: 14px; width: 270px; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+    h3 { font-size: 12px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .slider-row { display: flex; flex-direction: column; gap: 3px; font-size: 11px; }
+    .slider-head { display: flex; justify-content: space-between; color: #cbd5e1; }
+    input[type=range] { width: 100%; accent-color: var(--accent); }
+    #camPreview { position: fixed; right: 298px; bottom: 14px; width: 160px; height: 120px; border-radius: 10px; border: 1px solid var(--border); object-fit: cover; transform: scaleX(-1); display: none; z-index: 12; }
+    #status { font-size: 12px; color: #93c5fd; }
+  </style>
+</head>
+<body>
+  <canvas id="stage"></canvas>
+  <video id="camPreview" autoplay muted playsinline></video>
+
+  <header id="topbar" class="hud">
+    <div class="brand">
+      <span>OpenRig2D Studio</span>
+      <span class="pill">MIT · Zero-Live2D · WebGL2</span>
+      <span id="status">Loading...</span>
+    </div>
+    <div class="actions">
+      <button id="btnWebcam">📷 开启摄像头面捕</button>
+      <button id="btnResetView">🎯 重置视角</button>
+      <button id="btnObs">📺 OBS 透明模式</button>
+    </div>
+  </header>
+
+  <aside id="leftPanel" class="hud">
+    <div id="wardrobeSection" style="display:none">
+      <h3>👗 服装切换 / Wardrobe</h3>
+      <div id="outfitGrid" class="grid"></div>
+    </div>
+    <div id="accSection" style="display:none">
+      <h3>🎀 配饰开关 / Accessories</h3>
+      <div id="accGrid" class="grid"></div>
+    </div>
+    <div>
+      <h3>✨ 表情预设 / Expressions</h3>
+      <div id="exprGrid" class="grid"></div>
+    </div>
+    <div>
+      <h3>🎬 动作演出 / Motions</h3>
+      <div id="motionGrid" class="grid"></div>
+    </div>
+  </aside>
+
+  <aside id="rightPanel" class="hud">
+    <h3>🎛️ 实时参数 / Live Parameters</h3>
+    <div id="paramList" style="display:flex;flex-direction:column;gap:8px;"></div>
+  </aside>
+
+  <script type="module">
+    import { OpenRig2DPlayer } from './engine.js';
+    import { WebcamFaceTracker } from './tracker.js';
+
+    const qs = new URLSearchParams(location.search);
+    const obsMode = qs.get('obs') === '1' || qs.get('transparent') === '1';
+    if (obsMode) document.body.classList.add('obs-mode');
+
+    const modelUrl = qs.get('model') || '/model/puppet.json';
+    const canvas = document.getElementById('stage');
+    const statusEl = document.getElementById('status');
+    const player = new OpenRig2DPlayer(canvas, { transparent: obsMode });
+    const tracker = new WebcamFaceTracker();
+
+    // Mouse pan & zoom
+    let dragging = false, lx = 0, ly = 0;
+    canvas.addEventListener('pointerdown', (e) => { dragging = true; lx = e.clientX; ly = e.clientY; });
+    window.addEventListener('pointerup', () => { dragging = false; });
+    window.addEventListener('pointermove', (e) => {
+      if (!dragging || !player.model) return;
+      const scale = (player.model.canvas.height / Math.max(canvas.clientHeight, 1)) / player.camera.zoom;
+      player.camera.panX += (e.clientX - lx) * scale;
+      player.camera.panY += (e.clientY - ly) * scale;
+      lx = e.clientX; ly = e.clientY;
+    });
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.1 : 0.91;
+      player.camera.zoom = Math.max(0.45, Math.min(4.5, player.camera.zoom * factor));
+    }, { passive: false });
+
+    document.getElementById('btnResetView').onclick = () => {
+      player.camera = { panX: 0, panY: 0, zoom: 1.0 };
+    };
+    document.getElementById('btnObs').onclick = () => {
+      const next = new URL(location.href);
+      next.searchParams.set('obs', '1');
+      location.href = next.toString();
+    };
+
+    const btnWebcam = document.getElementById('btnWebcam');
+    const camVideo = document.getElementById('camPreview');
+    btnWebcam.onclick = async () => {
+      if (tracker.active) {
+        tracker.stop();
+        camVideo.style.display = 'none';
+        btnWebcam.classList.remove('active');
+        btnWebcam.textContent = '📷 开启摄像头面捕';
+        return;
+      }
+      try {
+        btnWebcam.textContent = '⏳ 加载 MediaPipe...';
+        await tracker.start(camVideo);
+        camVideo.style.display = 'block';
+        btnWebcam.classList.add('active');
+        btnWebcam.textContent = '🟢 面捕运行中 (点击停止)';
+        player.playMotion('Idle_BreathBlink', true);
+      } catch (err) {
+        btnWebcam.textContent = '📷 开启摄像头面捕';
+        alert('无法开启摄像头面捕: ' + err.message);
+      }
+    };
+
+    function buildUI(data) {
+      // Outfits
+      const wardrobe = data.metadata?.wardrobe || {};
+      const outfits = wardrobe.outfits || {};
+      const outfitKeys = Object.keys(outfits);
+      if (outfitKeys.length > 1) {
+        document.getElementById('wardrobeSection').style.display = 'block';
+        const grid = document.getElementById('outfitGrid');
+        for (const k of outfitKeys) {
+          const info = outfits[k];
+          const btn = document.createElement('button');
+          btn.textContent = info.label_cn || info.name;
+          if (k === '0') btn.classList.add('active');
+          btn.onclick = () => {
+            [...grid.children].forEach((b) => b.classList.remove('active'));
+            btn.classList.add('active');
+            player.setParam('ParamOutfit', Number(k));
+            syncSliders();
+          };
+          grid.appendChild(btn);
+        }
+      }
+
+      // Accessories
+      const accs = wardrobe.accessories || [];
+      if (accs.length > 0) {
+        document.getElementById('accSection').style.display = 'block';
+        const grid = document.getElementById('accGrid');
+        for (const acc of accs) {
+          if (!player.paramSpecs.has(acc.param)) continue;
+          const btn = document.createElement('button');
+          let on = (acc.default ?? 0) >= 0.5;
+          btn.textContent = acc.label_cn || acc.param;
+          if (on) btn.classList.add('active');
+          btn.onclick = () => {
+            on = !on;
+            btn.classList.toggle('active', on);
+            player.setParam(acc.param, on ? 1.0 : 0.0);
+            syncSliders();
+          };
+          grid.appendChild(btn);
+        }
+      }
+
+      // Expressions
+      const exprGrid = document.getElementById('exprGrid');
+      for (const name of Object.keys(data.expressions || {})) {
+        if (name.startsWith('Outfit_') || name.startsWith('Toggle_')) continue;
+        const btn = document.createElement('button');
+        btn.textContent = name;
+        btn.onclick = () => {
+          if (name === 'Neutral') {
+            player.clearExpressions();
+            [...exprGrid.children].forEach((b) => b.classList.remove('active'));
+            return;
+          }
+          const isOn = !player.activeExpressions.has(name);
+          player.setExpression(name, isOn);
+          btn.classList.toggle('active', isOn);
+        };
+        exprGrid.appendChild(btn);
+      }
+
+      // Motions
+      const motGrid = document.getElementById('motionGrid');
+      for (const name of Object.keys(data.motions || {})) {
+        const btn = document.createElement('button');
+        btn.textContent = name.replace('_', ' ');
+        if (name === player.activeMotion) btn.classList.add('active');
+        btn.onclick = () => {
+          [...motGrid.children].forEach((b) => b.classList.remove('active'));
+          btn.classList.add('active');
+          player.playMotion(name, name.startsWith('Idle_') || name.includes('Showcase'));
+        };
+        motGrid.appendChild(btn);
+      }
+
+      // Parameter sliders
+      const plist = document.getElementById('paramList');
+      for (const p of data.parameters) {
+        if (p.id.startsWith('ParamHair') || p.id.includes('Phys')) continue;
+        const row = document.createElement('div');
+        row.className = 'slider-row';
+        const valSpan = document.createElement('span');
+        valSpan.textContent = Number(p.default).toFixed(2);
+        const head = document.createElement('div');
+        head.className = 'slider-head';
+        head.innerHTML = `<span>${p.label_cn || p.name}</span>`;
+        head.appendChild(valSpan);
+        const inp = document.createElement('input');
+        inp.type = 'range';
+        inp.min = p.min; inp.max = p.max;
+        inp.step = (p.max - p.min) > 5 ? 0.5 : 0.02;
+        inp.value = p.default;
+        inp.dataset.pid = p.id;
+        inp.oninput = () => {
+          const v = Number(inp.value);
+          valSpan.textContent = v.toFixed(2);
+          player.setParam(p.id, v);
+        };
+        row.appendChild(head);
+        row.appendChild(inp);
+        plist.appendChild(row);
+      }
+    }
+
+    function syncSliders() {
+      for (const inp of document.querySelectorAll('#paramList input[type=range]')) {
+        const v = player.baseParams[inp.dataset.pid];
+        if (v !== undefined) {
+          inp.value = v;
+          inp.previousElementSibling.lastChild.textContent = Number(v).toFixed(2);
+        }
+      }
+    }
+
+    try {
+      const data = await player.load(modelUrl);
+      if (!obsMode) buildUI(data);
+      let lastTs = performance.now(), frames = 0, fpsAcc = 0;
+      const tick = (ts) => {
+        const dt = (ts - lastTs) / 1000;
+        lastTs = ts;
+        frames++; fpsAcc += dt;
+        if (fpsAcc >= 0.5) {
+          statusEl.textContent = `${data.name} · ${data.meshes.length} layers · ${Math.round(frames / fpsAcc)} FPS`;
+          frames = 0; fpsAcc = 0;
+        }
+        const trackVals = tracker.active ? tracker.poll() : null;
+        player.step(dt, trackVals);
+        player.render();
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    } catch (err) {
+      statusEl.textContent = 'Error: ' + err.message;
+      console.error(err);
+    }
+  </script>
+</body>
+</html>

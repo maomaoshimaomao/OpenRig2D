@@ -1,0 +1,8 @@
+# Core pure-Python 2D auto-rigging & atlas compiler (Windows / macOS / Linux)
+numpy>=1.24
+scipy>=1.11
+opencv-python-headless>=4.8
+Pillow>=10.0
+
+# Optional: GPU headless diagnostic & MP4 video showcase renderer
+# moderngl>=5.8

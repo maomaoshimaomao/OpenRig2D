@@ -1,0 +1,157 @@
+"""Unified Cross-Platform CLI for OpenRig2D (Windows / macOS / Linux).
+
+Commands:
+  openrig2d demo         --out builds/demo          Generate MIT synthetic character, compile .op2d + .inx + QA sheet
+  openrig2d build        --layers ... --out ...     Compile layered PNGs -> .op2d (supports --mode qa|expressions|textures|full)
+  openrig2d export-inx   --model ... --out ...      Export compiled .op2d -> Inochi2D .inx / .inp binary
+  openrig2d diagnose     --model ... --out ...      Render 2x4 visual QA contact sheet
+  openrig2d render-video --model ... --out ...      Render 1080p 60fps showcase MP4 (+ optional README GIF)
+  openrig2d serve        --model ... --port 8765    Launch local HTTP server for WebGL2 Player & OBS Browser Source
+"""
+from __future__ import annotations
+
+import argparse
+import functools
+import http.server
+import json
+import socketserver
+import sys
+import webbrowser
+from pathlib import Path
+
+from .inochi_exporter import export_inochi2d
+from .rig_compiler import compile_puppet
+from .runtime_eval import render_diagnostic_sheet, render_showcase_video
+from .synthetic_sample import generate_synthetic_demo
+
+
+def _serve_web_player(model_dir: Path, port: int, open_browser: bool):
+    repo_root = Path(__file__).resolve().parent.parent
+    web_dir = repo_root / "web_player"
+    model_dir = model_dir.resolve()
+
+    class DualRootHandler(http.server.SimpleHTTPRequestHandler):
+        def translate_path(self, path: str) -> str:
+            clean = path.split("?", 1)[0].split("#", 1)[0]
+            if clean.startswith("/model/"):
+                rel = clean[len("/model/") :].lstrip("/")
+                return str(model_dir / rel)
+            rel = clean.lstrip("/") or "index.html"
+            return str(web_dir / rel)
+
+        def end_headers(self):
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            super().end_headers()
+
+    url = f"http://127.0.0.1:{port}/?model=/model/puppet.json"
+    obs_url = f"http://127.0.0.1:{port}/?model=/model/puppet.json&obs=1"
+    print(f"[OpenRig2D] Serving WebGL2 Puppet Player at: {url}")
+    print(f"[OpenRig2D] OBS / LiveHime Transparent URL:  {obs_url}")
+    print("[OpenRig2D] Press Ctrl+C to stop.")
+    if open_browser:
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+    with socketserver.TCPServer(("127.0.0.1", port), DualRootHandler) as httpd:
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            print("\n[OpenRig2D] Server stopped.")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="openrig2d", description="OpenRig2D — 100% Open-Source 2D Auto-Rigging & Real-Time Puppet Engine.")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_demo = sub.add_parser("demo", help="Generate MIT synthetic character and build .op2d + .inx + QA sheet.")
+    p_demo.add_argument("--out", type=Path, default=Path("builds/demo"), help="Output directory")
+    p_demo.add_argument("--atlas-size", type=int, default=2048)
+
+    p_build = sub.add_parser("build", help="Compile layered character PNGs into .op2d puppet.")
+    p_build.add_argument("--layers", type=Path, required=True, help="Directory containing layer PNGs + manifest.json")
+    p_build.add_argument("--out", type=Path, required=True, help="Output .op2d directory")
+    p_build.add_argument("--config", type=Path, default=None, help="Optional character_rig_config.json path")
+    p_build.add_argument("--mode", choices=["qa", "expressions", "textures", "rig", "full"], default="full")
+    p_build.add_argument("--atlas-size", type=int, default=4096)
+    p_build.add_argument("--skip-qa", action="store_true", help="Skip pixel QA errors (not recommended)")
+
+    p_inx = sub.add_parser("export-inx", help="Export compiled .op2d puppet to Inochi2D .inx / .inp binary.")
+    p_inx.add_argument("--model", type=Path, required=True, help="Compiled .op2d directory")
+    p_inx.add_argument("--out", type=Path, required=True, help="Target .inx or .inp file path")
+    p_inx.add_argument("--no-bake-params", action="store_true", help="Export meshes only without baked param grids")
+
+    p_diag = sub.add_parser("diagnose", help="Render 2x4 fail-closed visual QA contact sheet.")
+    p_diag.add_argument("--model", type=Path, required=True, help="Compiled .op2d directory")
+    p_diag.add_argument("--out", type=Path, required=True, help="Output PNG path")
+    p_diag.add_argument("--tile-size", type=int, default=512)
+
+    p_vid = sub.add_parser("render-video", help="Render 1080p 60fps showcase MP4 (+ optional README GIF).")
+    p_vid.add_argument("--model", type=Path, required=True, help="Compiled .op2d directory")
+    p_vid.add_argument("--out", type=Path, required=True, help="Output MP4 path")
+    p_vid.add_argument("--gif", type=Path, default=None, help="Optional README preview GIF path")
+    p_vid.add_argument("--width", type=int, default=1920)
+    p_vid.add_argument("--height", type=int, default=1080)
+    p_vid.add_argument("--fps", type=int, default=60)
+
+    p_srv = sub.add_parser("serve", help="Start local WebGL2 Player + MediaPipe Webcam + OBS Browser Source server.")
+    p_srv.add_argument("--model", type=Path, required=True, help="Compiled .op2d directory")
+    p_srv.add_argument("--port", type=int, default=8765)
+    p_srv.add_argument("--no-open", action="store_true", help="Do not auto-open browser")
+
+    args = parser.parse_args(argv)
+
+    if args.cmd == "demo":
+        src_dir = args.out / "source"
+        model_dir = args.out / "model"
+        layers_dir, cfg_path = generate_synthetic_demo(src_dir)
+        res = compile_puppet(layers_dir, model_dir, config_path=cfg_path, atlas_size=args.atlas_size)
+        inx_res = export_inochi2d(model_dir, args.out / "demo_character.inx")
+        diag = render_diagnostic_sheet(model_dir, args.out / "diagnostic_sheet.png", tile_size=384)
+        print(json.dumps({"build": res, "inochi2d": inx_res, "diagnostic": str(diag)}, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.cmd == "build":
+        res = compile_puppet(
+            args.layers,
+            args.out,
+            config_path=args.config,
+            mode=args.mode,
+            atlas_size=args.atlas_size,
+            skip_qa=args.skip_qa,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.cmd == "export-inx":
+        res = export_inochi2d(args.model, args.out, bake_params=not args.no_bake_params)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.cmd == "diagnose":
+        out = render_diagnostic_sheet(args.model, args.out, tile_size=args.tile_size)
+        print(json.dumps({"diagnostic": str(out)}, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.cmd == "render-video":
+        res = render_showcase_video(
+            args.model,
+            args.out,
+            width=args.width,
+            height=args.height,
+            fps=args.fps,
+            gif_out=args.gif,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.cmd == "serve":
+        _serve_web_player(args.model, args.port, open_browser=not args.no_open)
+        return 0
+
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
