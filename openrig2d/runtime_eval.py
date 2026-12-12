@@ -700,16 +700,18 @@ def render_showcase_video(
     out_mp4 = Path(out_mp4)
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
 
+    ffmpeg_log = out_mp4.with_suffix(".ffmpeg.log")
+    log_fh = ffmpeg_log.open("wb")
     cmd = [
-        ffmpeg, "-y",
+        ffmpeg, "-y", "-loglevel", "warning",
         "-f", "rawvideo", "-vcodec", "rawvideo",
         "-s", f"{width}x{height}", "-pix_fmt", "rgb24", "-r", str(fps),
         "-i", "-",
-        "-c:v", "libx264", "-preset", "medium", "-crf", "17",
+        "-c:v", "libx264", "-preset", "fast", "-crf", "17",
         "-pix_fmt", "yuv420p", "-movflags", "+faststart",
         str(out_mp4),
     ]
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log_fh)
     assert proc.stdin is not None
 
     gif_frames: List[Image.Image] = []
@@ -820,8 +822,10 @@ def render_showcase_video(
                 total_frames += 1
     finally:
         proc.stdin.close()
-        stderr = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
         rc = proc.wait()
+        log_fh.close()
+        stderr = ffmpeg_log.read_text(encoding="utf-8", errors="replace") if ffmpeg_log.exists() else ""
+        ffmpeg_log.unlink(missing_ok=True)
         ren.release()
         if rc != 0:
             raise RuntimeError(f"ffmpeg failed (rc={rc}): {stderr[-400:]}")
