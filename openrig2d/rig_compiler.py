@@ -234,8 +234,10 @@ def _classify_layer(lid: str) -> str:
         return "chest_bow"
     if lid in ("Mesh_collar", "Collar_BackPanel"):
         return "collar"
-    if lid in ("Neck_ContinuousCoverage", "UnderJaw_AnatomicalBand"):
-        return "neck"
+    if lid == "Neck_ContinuousCoverage":
+        return "neck_cyl"
+    if lid == "UnderJaw_AnatomicalBand":
+        return "neck_shadow"
     if lid in ("FaceSkin", "Face3D_TurnShade", "CheekBlush_Overlay"):
         return "face"
     if lid == "HairCastShadow_OnFace":
@@ -307,10 +309,10 @@ def _build_deformer_tree(
 
     pelvis = tuple(float(v) for v in bp.get("pelvis", (cw * 0.5, ch * 0.44)))
     torso_piv = tuple(float(v) for v in bp.get("torso_roll", (cw * 0.5, ch * 0.38)))
-    raw_head_piv = tuple(float(v) for v in sk_cfg.get("head_roll_pivot", (skull.u0, skull.v0 + 132.0 * s)))
-    # Anchor head roll cleanly near the upper-neck/skull-base joint so extreme Z tilts never shear off the neck
-    head_piv = (raw_head_piv[0], min(raw_head_piv[1], skull.v0 + 134.0 * s))
-    head_roll_max = min(float(sk_cfg.get("head_roll_max_deg", 14.5)), 14.5)
+    raw_head_piv = tuple(float(v) for v in sk_cfg.get("head_roll_pivot", (skull.u0, skull.v0 + 114.0 * s)))
+    # Anchor head roll cleanly on the C1 skull-base joint directly behind the jaw so the neck stays rigid & undistorted!
+    head_piv = (raw_head_piv[0], min(raw_head_piv[1], skull.v0 + 114.0 * s))
+    head_roll_max = min(float(sk_cfg.get("head_roll_max_deg", 13.5)), 13.5)
 
     deformers: List[Any] = []
     role_parent: Dict[str, str] = {}
@@ -671,56 +673,51 @@ def _build_deformer_tree(
         role_parent["arm_raise_r_fore"] = "RotArmRaiseR_Fore"
         role_parent["arm_raise_r_hand"] = "RotArmRaiseR_Hand"
 
-    # 7. Neck Flex Warp (base 100% pinned inside collar; top tracks head yaw/pitch/roll seamlessly!)
-    neck_layers = by_role.get("neck", [])
-    if neck_layers:
-        nbox = _union_box(neck_layers, pad=12.0)
-        collar_pin_y = nbox[1] + 0.78 * nbox[3]
-        jaw_top_y = nbox[1] + 0.16 * nbox[3]
-
-        def _warp_neck_flex(pts: np.ndarray, combo: Tuple[float, ...]) -> np.ndarray:
-            az, ax, ay = combo[0] / 30.0, combo[1] / 30.0, combo[2] / 30.0
-            if abs(az) < 1e-6 and abs(ax) < 1e-6 and abs(ay) < 1e-6:
-                return pts
-            # w = 0 inside collar (pinned!), smoothly ramps to 1.0 at jaw/skull junction
-            w = smoothstep((collar_pin_y - pts[:, 1]) / max(collar_pin_y - jaw_top_y, 24.0 * s))
-            ang_rad = np.radians((head_roll_max * az + 1.4 * ax * ay) * (0.85 * w))
-            cs, sn = np.cos(ang_rad), np.sin(ang_rad)
-            dx0 = pts[:, 0] - head_piv[0]
-            dy0 = pts[:, 1] - head_piv[1]
-            rx = head_piv[0] + dx0 * cs - dy0 * sn
-            ry = head_piv[1] + dx0 * sn + dy0 * cs
-            # Also follow horizontal yaw & vertical pitch of skull base smoothly
-            rx += (7.5 * s * ax + 6.0 * s * az) * w
-            ry += (-5.0 * s * ay) * w
-            pts[:, 0] = rx
-            pts[:, 1] = ry
-            return pts
-
-        deformers.append(
-            _make_warp(
-                "WarpNeckFlex",
-                "RotTorsoBreath",
-                nbox,
-                4,
-                5,
-                [("ParamAngleZ", [-30.0, 0.0, 30.0]), ("ParamAngleX", [-30.0, 0.0, 30.0]), ("ParamAngleY", [-30.0, 0.0, 30.0])],
-                _warp_neck_flex,
-            )
+    # 7. Rigid Anatomical Cylindrical Neck (NO rubbery neck distortion!) + Sliding Under-Jaw Cast Shadow
+    neck_cyl_layers = by_role.get("neck_cyl", [])
+    neck_base_piv = (head_piv[0], head_piv[1] + 52.0 * s)
+    if neck_cyl_layers:
+        nb = _union_box(neck_cyl_layers, pad=4.0)
+        neck_base_piv = (nb[0] + 0.5 * nb[2], nb[1] + 0.85 * nb[3])
+    deformers.append(
+        _make_rot(
+            "RotNeckRigid",
+            "RotTorsoBreath",
+            neck_base_piv,
+            [("ParamAngleZ", [-30.0, -15.0, 0.0, 15.0, 30.0]), ("ParamAngleX", [-30.0, 0.0, 30.0])],
+            lambda c: (1.5 * s * (c[1] / 30.0), 0.0, 2.2 * (c[0] / 30.0), 1.0),
         )
-        role_parent["neck"] = "WarpNeckFlex"
+    )
+    role_parent["neck_cyl"] = "RotNeckRigid"
 
-    # 8. Head Roll + Shared 5x5 VolumetricSkull3D Head Dome
+    # Under-jaw shadow slides cleanly across the cylindrical neck (clipped to Neck_ContinuousCoverage)
+    deformers.append(
+        _make_rot(
+            "RotUnderJawShadow",
+            "RotNeckRigid",
+            head_piv,
+            [("ParamAngleX", [-30.0, -15.0, 0.0, 15.0, 30.0]), ("ParamAngleY", [-30.0, -15.0, 0.0, 15.0, 30.0]), ("ParamAngleZ", [-30.0, 0.0, 30.0])],
+            lambda c: (
+                8.5 * s * (c[0] / 30.0),
+                -7.0 * s * (c[1] / 30.0),
+                0.45 * head_roll_max * (c[2] / 30.0),
+                1.0,
+            ),
+        )
+    )
+    role_parent["neck_shadow"] = "RotUnderJawShadow"
+
+    # 8. Head Roll (5-step Z arc) + Shared 5x5 Multi-State (25-pose) VolumetricSkull3D Head Dome!
     deformers.append(
         _make_rot(
             "RotHeadRoll",
             "RotTorsoBreath",
             head_piv,
-            [("ParamAngleZ", [-30.0, 0.0, 30.0]), ("ParamAngleX", [-30.0, 0.0, 30.0]), ("ParamAngleY", [-30.0, 0.0, 30.0])],
+            [("ParamAngleZ", [-30.0, -15.0, 0.0, 15.0, 30.0]), ("ParamAngleX", [-30.0, 0.0, 30.0]), ("ParamAngleY", [-30.0, 0.0, 30.0])],
             lambda c: (
-                2.0 * s * (c[1] / 30.0),
-                -2.6 * s * (c[2] / 30.0),
-                head_roll_max * (c[0] / 30.0) + 1.4 * (c[1] / 30.0) * (c[2] / 30.0),
+                1.4 * s * (c[1] / 30.0),
+                -2.2 * s * (c[2] / 30.0),
+                head_roll_max * (c[0] / 30.0) + 1.2 * (c[1] / 30.0) * (c[2] / 30.0),
                 1.0,
             ),
         )
@@ -734,7 +731,11 @@ def _build_deformer_tree(
     }
     head_layers = [l for r in head_roles for l in by_role.get(r, [])]
     head_box = _union_box(head_layers, pad=28.0) if head_layers else (0.0, 0.0, cw, ch * 0.5)
-    xy_axes = [("ParamAngleX", [-30.0, 0.0, 30.0]), ("ParamAngleY", [-30.0, 0.0, 30.0])]
+    # 5x5 = 25 calibrated 3D spherical rotation states (smooth intermediate turns at +-15 deg, not linear chords!)
+    xy_axes = [
+        ("ParamAngleX", [-30.0, -15.0, 0.0, 15.0, 30.0]),
+        ("ParamAngleY", [-30.0, -15.0, 0.0, 15.0, 30.0]),
+    ]
 
     deformers.append(
         _make_warp(
@@ -1123,59 +1124,61 @@ def _apply_mesh_bindings(
         cy = float(orb[1])
 
         if sub == "closed_line":
+            # Strictly mutually exclusive with smile_line across smile in [0.42..0.58] — ZERO double-stroke almond lip!
             mesh.opacity_default = 0.0
-            mesh.axes = [(open_p, [0.0, 0.18, 0.35, 1.0]), (smile_p, [0.0, 1.0])]
+            mesh.axes = [(open_p, [0.0, 0.14, 0.24, 1.0]), (smile_p, [0.0, 0.42, 0.58, 1.0])]
             kfs = []
-            for op in (0.0, 0.18, 0.35, 1.0):
-                for sm in (0.0, 1.0):
-                    vis = (1.0 - float(smoothstep((op - 0.08) / 0.24))) * (1.0 - 0.9 * sm)
+            for op in (0.0, 0.14, 0.24, 1.0):
+                for sm in (0.0, 0.42, 0.58, 1.0):
+                    vis = (1.0 if op <= 0.14 else 0.0) * (1.0 if sm <= 0.42 else 0.0)
                     kfs.append({"opacity": round(vis, 4)})
             mesh.keyforms = kfs
             return
 
         if sub == "smile_line":
+            # Strictly mutually exclusive with closed_line — NEVER both visible at once!
             mesh.opacity_default = 0.0
-            mesh.axes = [(open_p, [0.0, 0.25, 0.5, 1.0]), (smile_p, [0.0, 1.0])]
+            mesh.axes = [(open_p, [0.0, 0.14, 0.24, 1.0]), (smile_p, [0.0, 0.42, 0.58, 1.0])]
             kfs = []
-            for op in (0.0, 0.25, 0.5, 1.0):
-                for sm in (0.0, 1.0):
-                    vis = (1.0 - float(smoothstep((op - 0.15) / 0.30))) * sm
+            for op in (0.0, 0.14, 0.24, 1.0):
+                for sm in (0.0, 0.42, 0.58, 1.0):
+                    vis = (1.0 if op <= 0.14 else 0.0) * (1.0 if sm >= 0.58 else 0.0)
                     kfs.append({"opacity": round(vis, 4)})
             mesh.keyforms = kfs
             return
 
         if sub == "lid_skin":
-            # Skin-colored eyelid curtain covers the sclera ONLY as the eye closes!
+            # Skin-colored eyelid curtain covers the sclera smoothly as the eye closes!
             mesh.opacity_default = 0.0
-            mesh.axes = [(open_p, [0.0, 0.35, 0.72, 1.0])]
+            mesh.axes = [(open_p, [0.0, 0.20, 0.65, 1.0])]
             kfs = []
-            for op in (0.0, 0.35, 0.72, 1.0):
+            for op in (0.0, 0.20, 0.65, 1.0):
                 pts = base_p.copy()
                 pts[:, 1] -= 10.0 * skull.scale * op
-                vis = 1.0 - float(smoothstep((op - 0.15) / 0.55))
+                vis = 1.0 if op <= 0.20 else (1.0 - float(smoothstep((op - 0.20) / 0.45)))
                 kfs.append({"opacity": round(vis, 4), "positions": [round(float(v), 3) for v in pts.ravel()]})
             mesh.keyforms = kfs
             return
 
-        # Sclera, iris, highlight, upper lash, lower lid -> vertical squash on blink!
-        mesh.axes = [(open_p, [0.0, 0.35, 1.0])]
+        # Sclera, iris, highlight, upper lash, lower lid -> crisp squash & clean handoff at op=0.14 (zero triple-lash!)
+        mesh.axes = [(open_p, [0.0, 0.14, 0.24, 1.0])]
         kfs = []
-        for op in (0.0, 0.35, 1.0):
+        for op in (0.0, 0.14, 0.24, 1.0):
             pts = base_p.copy()
             if sub == "white_complete":
                 sy = 0.08 + 0.92 * op
                 pts[:, 1] = cy + 3.0 * skull.scale * (1.0 - op) + (pts[:, 1] - cy) * sy
-                vis = 0.0 if op < 0.05 else 1.0
+                vis = 0.0 if op <= 0.14 else 1.0
             elif sub in ("iris", "highlight"):
                 sy = 0.20 + 0.80 * op
                 pts[:, 1] = cy + 2.5 * skull.scale * (1.0 - op) + (pts[:, 1] - cy) * sy
-                vis = 0.0 if op < 0.08 else 1.0
+                vis = 0.0 if op <= 0.14 else 1.0
             elif sub == "lash_upper":
-                pts[:, 1] = cy + 4.0 * skull.scale * (1.0 - op) + (pts[:, 1] - cy) * (0.25 + 0.75 * op)
-                vis = 0.0 if op < 0.05 else 1.0
+                pts[:, 1] = cy + 5.0 * skull.scale * (1.0 - op) + (pts[:, 1] - cy) * (0.20 + 0.80 * op)
+                vis = 0.0 if op <= 0.14 else 1.0
             else:
                 pts[:, 1] = cy + 2.0 * skull.scale * (1.0 - op) + (pts[:, 1] - cy) * (0.45 + 0.55 * op)
-                vis = 0.0 if op < 0.05 else 1.0
+                vis = 0.0 if op <= 0.14 else 1.0
             kfs.append({"opacity": round(vis, 4), "positions": [round(float(v), 3) for v in pts.ravel()]})
         mesh.keyforms = kfs
         return

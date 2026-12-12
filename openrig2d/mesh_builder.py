@@ -142,6 +142,52 @@ def triangulate_layer_alpha(
     )
 
 
+def defringe_and_bleed_tile(rgba: np.ndarray) -> np.ndarray:
+    """Universal graphics-grade alpha defringe + transparent-texel RGB color bleed.
+
+    1. Decontaminates white-background matte halos on semi-transparent rim pixels (`1 <= a < 215`)
+       whenever the rim pixel is suspiciously brighter/whiter than its nearest opaque interior pixel.
+    2. Fills all `alpha == 0` pixels inside the tile with the nearest opaque border pixel's RGB
+       (keeping `alpha == 0`) so WebGL2/OpenGL bilinear filtering NEVER bleeds black or white fringes.
+    """
+    out = rgba.copy()
+    a = out[:, :, 3]
+    opaque = a >= 210
+    if not np.any(opaque) or np.all(opaque):
+        return out
+
+    # Nearest opaque pixel index via OpenCV distanceTransformWithLabels (blazing fast C++ Voronoi!)
+    inv_mask = (~opaque).astype(np.uint8)
+    _, labels = cv2.distanceTransformWithLabels(inv_mask, cv2.DIST_L2, 3, labelType=cv2.DIST_LABEL_PIXEL)
+    # Build lookup table: label (1-based) -> (y, x) of the corresponding opaque pixel
+    ys, xs = np.nonzero(opaque)
+    # distanceTransformWithLabels assigns labels 1..N in row-major order of zero pixels in inv_mask (i.e. opaque pixels!)
+    lab_idx = np.clip(labels - 1, 0, len(ys) - 1)
+    near_rgb = out[ys[lab_idx], xs[lab_idx], :3]
+
+    # 1. White-matte halo decontamination on semi-transparent borders
+    semi = (a > 0) & (~opaque)
+    if np.any(semi):
+        rgb_f = out[:, :, :3].astype(np.float32)
+        near_f = near_rgb.astype(np.float32)
+        lum = 0.299 * rgb_f[:, :, 0] + 0.587 * rgb_f[:, :, 1] + 0.114 * rgb_f[:, :, 2]
+        near_lum = 0.299 * near_f[:, :, 0] + 0.587 * near_f[:, :, 1] + 0.114 * near_f[:, :, 2]
+        sat = np.max(rgb_f, axis=2) - np.min(rgb_f, axis=2)
+
+        white_bleed = semi & (lum > near_lum + 22.0) & (lum > 155.0) & (sat < 42.0)
+        out[white_bleed, :3] = near_rgb[white_bleed]
+
+        # Trim faint outer white-background fog (alpha < 26) around darker artwork
+        outer_fog = (a > 0) & (a < 26) & (lum > 180.0) & (sat < 36.0) & (near_lum < 185.0)
+        out[outer_fog, 3] = 0
+
+    # 2. Fill all transparent (`alpha == 0`) pixels with nearest opaque RGB (zero WebGL bilinear dark/white halo!)
+    zero_a = out[:, :, 3] == 0
+    if np.any(zero_a):
+        out[zero_a, :3] = near_rgb[zero_a]
+    return out
+
+
 def _bleed_tile_gutter(atlas: np.ndarray, tile: np.ndarray, x: int, y: int, gutter: int):
     """Paste tile at (x, y) and replicate 1px border outward by `gutter` px to prevent WebGL linear-filter bleed."""
     th, tw = tile.shape[:2]
@@ -222,6 +268,10 @@ def pack_texture_atlas(
             tile = np.asarray(Image.fromarray(src, "RGBA").resize((tw, th), Image.LANCZOS), dtype=np.uint8)
         else:
             tile = src
+        # Defringe white-matte halos & bleed RGB into alpha=0 texels for crisp dark-bg WebGL2 rendering!
+        # Skip multiply/add shading layers whose low-alpha glow/shade is intentional
+        if not any(tok in lyr.id for tok in ("Shadow", "Shade", "Blush", "AngelRing", "highlight", "UnderJaw")):
+            tile = defringe_and_bleed_tile(tile)
         _bleed_tile_gutter(atlas_arr, tile, tx, ty, gutter)
 
         # Inset UVs by 0.5 texel so bilinear sampling stays cleanly inside tile pixels
