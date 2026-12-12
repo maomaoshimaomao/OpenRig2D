@@ -752,11 +752,11 @@ def render_showcase_video(
 
     chapters = [
         # (duration_s, badge_title, badge_sub, view_box, fn(rt, local_t, dur))
-        (4.2, "01 · 3D 体积头骨旋转", "Zero Live2D · Pure OpenRig2D 5x5 VolumetricSkull3D", view_bust),
-        (3.8, "02 · 表情 + 眨眼 + 视线", "Asymmetric Blink · 8-Axis Brows · 4x3 Mouth · Blush", view_bust),
+        (4.2, "01 · 25态 3D 体积头骨旋转", "Zero Live2D · 5x5 VolumetricSkull3D + Rigid Cylindrical Neck", view_bust),
+        (3.8, "02 · 表情 + 眨眼 + 4x4 元音口型", "Crisp Blink · 8-Axis Brows · 4x4 Vowel Mouth · Blush", view_bust),
         (3.6, "03 · 发丝 S 波 & 胸部果冻物理", "Normalized Anti-Jitter Damped Pendulum Physics (60fps)", view_bust),
-        (4.2, "04 · 一键多套换装 + 配饰联动", "4 Outfits + Glasses + CatEars + ArmPose Safety Guard", view_full),
-        (2.4, "05 · 全身自然待机 & 挥手", "Ready for WebGL2 / OBS Browser Source / Inochi2D .inx", view_full),
+        (4.2, "04 · 一键多套换装 + 2D 骨骼蒙皮", "4 Outfits + Glasses + CatEars + 2D Skeletal Skinning (LBS)", view_full),
+        (2.8, "05 · 全身自然待机 & 纯刚性挥手", "GPLv3 · Ready for WebGL2 / OBS Browser Source / Inochi2D .inx", view_full),
     ]
 
     font_big = _load_ui_font(max(24, int(height * 0.030)))
