@@ -143,48 +143,65 @@ def triangulate_layer_alpha(
 
 
 def defringe_and_bleed_tile(rgba: np.ndarray) -> np.ndarray:
-    """Universal graphics-grade alpha defringe + transparent-texel RGB color bleed.
+    """Safe, exact alpha defringe + transparent-texel RGB color bleed.
 
-    1. Decontaminates white-background matte halos on semi-transparent rim pixels (`1 <= a < 215`)
-       whenever the rim pixel is suspiciously brighter/whiter than its nearest opaque interior pixel.
-    2. Fills all `alpha == 0` pixels inside the tile with the nearest opaque border pixel's RGB
-       (keeping `alpha == 0`) so WebGL2/OpenGL bilinear filtering NEVER bleeds black or white fringes.
+    1. Uses spatial 3x3 masked RGB dilation (never mis-indexed Voronoi labels) to fill `alpha == 0`
+       texels with exact adjacent border RGB so WebGL2 linear filtering never bleeds black/white halos.
+    2. Decontaminates white-background matte fog ONLY on outer rim pixels (`alpha < 160` adjacent
+       to `alpha == 0`) bordering genuinely dark artwork (`interior_lum < 145`), so white shirts,
+       skin, and bright specular highlights are NEVER darkened!
     """
     out = rgba.copy()
     a = out[:, :, 3]
-    opaque = a >= 210
-    if not np.any(opaque) or np.all(opaque):
+    has_vis = a > 0
+    if not np.any(has_vis) or np.all(a >= 240):
         return out
 
-    # Nearest opaque pixel index via OpenCV distanceTransformWithLabels (blazing fast C++ Voronoi!)
-    inv_mask = (~opaque).astype(np.uint8)
-    _, labels = cv2.distanceTransformWithLabels(inv_mask, cv2.DIST_L2, 3, labelType=cv2.DIST_LABEL_PIXEL)
-    # Build lookup table: label (1-based) -> (y, x) of the corresponding opaque pixel
-    ys, xs = np.nonzero(opaque)
-    # distanceTransformWithLabels assigns labels 1..N in row-major order of zero pixels in inv_mask (i.e. opaque pixels!)
-    lab_idx = np.clip(labels - 1, 0, len(ys) - 1)
-    near_rgb = out[ys[lab_idx], xs[lab_idx], :3]
+    # 1. Exact spatial color-bleed from solid pixels (a >= 180) outward to cover semi-transparent outer rim
+    solid = a >= 180
+    if np.any(solid):
+        bleed_rgb = out[:, :, :3].copy()
+        filled = solid.copy()
+        # 6 spatial dilation passes (6px radius) cover all outer antialias fringes & bilinear neighborhoods
+        for _ in range(6):
+            if np.all(filled):
+                break
+            f_u8 = filled.astype(np.uint8)
+            dil_f = cv2.dilate(f_u8, np.ones((3, 3), dtype=np.uint8)) > 0
+            ring = dil_f & (~filled)
+            if not np.any(ring):
+                break
+            # Compute average RGB of valid neighbors for each newly reached ring pixel
+            acc_r = cv2.boxFilter((bleed_rgb[:, :, 0] * f_u8).astype(np.float32), -1, (3, 3), normalize=False)
+            acc_g = cv2.boxFilter((bleed_rgb[:, :, 1] * f_u8).astype(np.float32), -1, (3, 3), normalize=False)
+            acc_b = cv2.boxFilter((bleed_rgb[:, :, 2] * f_u8).astype(np.float32), -1, (3, 3), normalize=False)
+            cnt = np.maximum(cv2.boxFilter(f_u8.astype(np.float32), -1, (3, 3), normalize=False), 1.0)
+            bleed_rgb[ring, 0] = np.clip(acc_r[ring] / cnt[ring], 0, 255).astype(np.uint8)
+            bleed_rgb[ring, 1] = np.clip(acc_g[ring] / cnt[ring], 0, 255).astype(np.uint8)
+            bleed_rgb[ring, 2] = np.clip(acc_b[ring] / cnt[ring], 0, 255).astype(np.uint8)
+            filled |= ring
 
-    # 1. White-matte halo decontamination on semi-transparent borders
-    semi = (a > 0) & (~opaque)
-    if np.any(semi):
-        rgb_f = out[:, :, :3].astype(np.float32)
-        near_f = near_rgb.astype(np.float32)
-        lum = 0.299 * rgb_f[:, :, 0] + 0.587 * rgb_f[:, :, 1] + 0.114 * rgb_f[:, :, 2]
-        near_lum = 0.299 * near_f[:, :, 0] + 0.587 * near_f[:, :, 1] + 0.114 * near_f[:, :, 2]
-        sat = np.max(rgb_f, axis=2) - np.min(rgb_f, axis=2)
+        # Only touch outer rim pixels (adjacent to alpha==0, low alpha < 160) next to DARK solid art (lum < 145)
+        zero_a = a == 0
+        near_zero = cv2.dilate(zero_a.astype(np.uint8), np.ones((5, 5), dtype=np.uint8)) > 0
+        outer_rim = near_zero & (a > 0) & (a < 160) & filled
+        if np.any(outer_rim):
+            rgb_f = out[:, :, :3].astype(np.float32)
+            bl_f = bleed_rgb.astype(np.float32)
+            lum = 0.299 * rgb_f[:, :, 0] + 0.587 * rgb_f[:, :, 1] + 0.114 * rgb_f[:, :, 2]
+            bl_lum = 0.299 * bl_f[:, :, 0] + 0.587 * bl_f[:, :, 1] + 0.114 * bl_f[:, :, 2]
+            sat = np.max(rgb_f, axis=2) - np.min(rgb_f, axis=2)
 
-        white_bleed = semi & (lum > near_lum + 22.0) & (lum > 155.0) & (sat < 42.0)
-        out[white_bleed, :3] = near_rgb[white_bleed]
+            dark_art_white_halo = outer_rim & (bl_lum < 145.0) & (lum > bl_lum + 30.0) & (lum > 165.0) & (sat < 36.0)
+            out[dark_art_white_halo, :3] = bleed_rgb[dark_art_white_halo]
+            # Trim faint white-matte fog (alpha < 24) bordering dark art
+            dark_fog = outer_rim & (a < 24) & (bl_lum < 145.0) & (lum > 180.0) & (sat < 34.0)
+            out[dark_fog, 3] = 0
 
-        # Trim faint outer white-background fog (alpha < 26) around darker artwork
-        outer_fog = (a > 0) & (a < 26) & (lum > 180.0) & (sat < 36.0) & (near_lum < 185.0)
-        out[outer_fog, 3] = 0
-
-    # 2. Fill all transparent (`alpha == 0`) pixels with nearest opaque RGB (zero WebGL bilinear dark/white halo!)
-    zero_a = out[:, :, 3] == 0
-    if np.any(zero_a):
-        out[zero_a, :3] = near_rgb[zero_a]
+        # Fill alpha==0 texels near visible borders with exact neighbor RGB (prevents WebGL linear dark/white rim!)
+        zero_fill = (out[:, :, 3] == 0) & filled
+        if np.any(zero_fill):
+            out[zero_fill, :3] = bleed_rgb[zero_fill]
     return out
 
 
