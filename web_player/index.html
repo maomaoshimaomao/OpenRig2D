@@ -66,6 +66,10 @@
       <h3>🎀 配饰开关 / Accessories</h3>
       <div id="accGrid" class="grid"></div>
     </div>
+    <div id="poseSection" style="display:none">
+      <h3>✋ 手势切换 / Pose</h3>
+      <div id="poseGrid" class="grid"></div>
+    </div>
     <div>
       <h3>✨ 表情预设 / Expressions</h3>
       <div id="exprGrid" class="grid"></div>
@@ -117,7 +121,7 @@
     };
     document.getElementById('btnResetParams').onclick = () => {
       player.resetAllParams();
-      for (const b of document.querySelectorAll('#exprGrid button')) b.classList.remove('active');
+      for (const b of document.querySelectorAll('#exprGrid button, #poseGrid button')) b.classList.remove('active');
       syncSliders();
     };
     document.getElementById('btnObs').onclick = () => {
@@ -193,6 +197,22 @@
         }
       }
 
+      // Pose Toggle (commercial hotkey-style button instead of a continuous ParamArmPose slider!)
+      if (player.paramSpecs.has('ParamArmPose')) {
+        document.getElementById('poseSection').style.display = 'block';
+        const pgrid = document.getElementById('poseGrid');
+        const btn = document.createElement('button');
+        let raised = false;
+        btn.textContent = '👋 举手挥手姿态';
+        btn.title = '仅校服默认支持举手姿态（其他服装自动安全屏蔽）';
+        btn.onclick = () => {
+          raised = !raised;
+          btn.classList.toggle('active', raised);
+          player.setParam('ParamArmPose', raised ? 1.0 : 0.0, { manual: true });
+        };
+        pgrid.appendChild(btn);
+      }
+
       // Expressions (Chinese labels with fallback)
       const EXPR_CN = {
         Neutral: '恢复默认', GentleSmile: '温柔微笑', BigHappySmile: '开心大笑',
@@ -246,10 +266,10 @@
         motGrid.appendChild(btn);
       }
 
-      // Parameter sliders
+      // Parameter sliders (exclude physics outputs and binary Pose toggle)
       const plist = document.getElementById('paramList');
       for (const p of data.parameters) {
-        if (p.id.startsWith('ParamHair') || p.id.includes('Phys')) continue;
+        if (p.id.startsWith('ParamHair') || p.id.includes('Phys') || p.id === 'ParamArmPose') continue;
         const row = document.createElement('div');
         row.className = 'slider-row';
         const valSpan = document.createElement('span');

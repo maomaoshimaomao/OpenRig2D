@@ -534,7 +534,7 @@ def _build_deformer_tree(
         )
         role_parent["chest_bow"] = "RotChestBow"
 
-    # 6. Arms L/R (+ Pinned Sleeves + Continuous Kinetic Right Arm Lift)
+    # 6. Arms L/R (100% Pure Rigid Ball-Joint Rotation — ZERO stretching, ZERO warp distortion!)
     has_arm_raise = any(k.startswith("arm_raise_r") for k in by_role)
     for side, sgn, pname in (("l", -1.0, "ParamArmL"), ("r", 1.0, "ParamArmR")):
         side_w = "left" if side == "l" else "right"
@@ -542,63 +542,33 @@ def _build_deformer_tree(
         el = tuple(float(v) for v in bp.get(f"elbow_{side_w}", (sh[0] + sgn * 90.0 * s, sh[1] + 240.0 * s)))
         wr = tuple(float(v) for v in bp.get(f"wrist_{side_w}", (el[0] + sgn * 70.0 * s, el[1] + 160.0 * s)))
 
-        if side == "r" and has_arm_raise:
-            # Right arm smoothly swings outward & lifts up as ParamArmPose approaches 0.48 before crisp handoff!
-            deformers.append(
-                _make_rot(
-                    "RotShoulder_R",
-                    "RotTorsoBreath",
-                    sh,
-                    [(pname, [-1.0, 0.0, 1.0]), ("ParamArmPose", [0.0, 0.48, 1.0]), ("ParamSleevePhysX", [-1.0, 0.0, 1.0])],
-                    lambda c: (0.0, -4.0 * s * min(1.0, c[1] / 0.48), 10.0 * c[0] - 28.0 * min(1.0, c[1] / 0.48) + 2.2 * c[2], 1.0),
-                )
+        deformers.append(
+            _make_rot(
+                f"RotShoulder_{side.upper()}",
+                "RotTorsoBreath",
+                sh,
+                [(pname, [-1.0, 0.0, 1.0]), ("ParamSleevePhysX", [-1.0, 0.0, 1.0]), ("ParamBreath", [0.0, 1.0])],
+                lambda c, sg=sgn: (0.0, -2.5 * s * c[2], sg * (11.0 * c[0] + 2.8 * c[1] + 1.2 * c[2]), 1.0),
             )
-            deformers.append(
-                _make_rot(
-                    "RotElbow_R",
-                    "RotShoulder_R",
-                    el,
-                    [(pname, [-1.0, 0.0, 1.0]), ("ParamArmPose", [0.0, 0.48, 1.0])],
-                    lambda c: (0.0, 0.0, 8.0 * c[0] - 22.0 * min(1.0, c[1] / 0.48), 1.0),
-                )
+        )
+        deformers.append(
+            _make_rot(
+                f"RotElbow_{side.upper()}",
+                f"RotShoulder_{side.upper()}",
+                el,
+                [(pname, [-1.0, 0.0, 1.0])],
+                lambda c, sg=sgn: (0.0, 0.0, sg * 9.0 * c[0], 1.0),
             )
-            deformers.append(
-                _make_rot(
-                    "RotWrist_R",
-                    "RotElbow_R",
-                    wr,
-                    [(pname, [-1.0, 0.0, 1.0]), ("ParamArmPose", [0.0, 0.48, 1.0])],
-                    lambda c: (0.0, 0.0, 7.0 * c[0] - 14.0 * min(1.0, c[1] / 0.48), 1.0),
-                )
+        )
+        deformers.append(
+            _make_rot(
+                f"RotWrist_{side.upper()}",
+                f"RotElbow_{side.upper()}",
+                wr,
+                [(pname, [-1.0, 0.0, 1.0])],
+                lambda c, sg=sgn: (0.0, 0.0, sg * 7.0 * c[0], 1.0),
             )
-        else:
-            deformers.append(
-                _make_rot(
-                    f"RotShoulder_{side.upper()}",
-                    "RotTorsoBreath",
-                    sh,
-                    [(pname, [-1.0, 0.0, 1.0]), ("ParamSleevePhysX", [-1.0, 0.0, 1.0]), ("ParamBreath", [0.0, 1.0])],
-                    lambda c, sg=sgn: (0.0, -2.5 * s * c[2], sg * (11.0 * c[0] + 2.8 * c[1] + 1.2 * c[2]), 1.0),
-                )
-            )
-            deformers.append(
-                _make_rot(
-                    f"RotElbow_{side.upper()}",
-                    f"RotShoulder_{side.upper()}",
-                    el,
-                    [(pname, [-1.0, 0.0, 1.0])],
-                    lambda c, sg=sgn: (0.0, 0.0, sg * 9.0 * c[0], 1.0),
-                )
-            )
-            deformers.append(
-                _make_rot(
-                    f"RotWrist_{side.upper()}",
-                    f"RotElbow_{side.upper()}",
-                    wr,
-                    [(pname, [-1.0, 0.0, 1.0])],
-                    lambda c, sg=sgn: (0.0, 0.0, sg * 7.0 * c[0], 1.0),
-                )
-            )
+        )
         role_parent[f"arm_{side}_upper"] = f"RotShoulder_{side.upper()}"
         role_parent[f"arm_{side}_fore"] = f"RotElbow_{side.upper()}"
         role_parent[f"arm_{side}_hand"] = f"RotWrist_{side.upper()}"
@@ -607,17 +577,10 @@ def _build_deformer_tree(
         sl_layers = by_role.get(f"sleeve_{side}", [])
         if sl_layers:
             sbox = _union_box(sl_layers, pad=10.0)
-            sl_axes = (
-                [(pname, [-1.0, 0.0, 1.0]), ("ParamArmPose", [0.0, 0.48, 1.0]), ("ParamSleevePhysX", [-1.0, 0.0, 1.0])]
-                if (side == "r" and has_arm_raise)
-                else [(pname, [-1.0, 0.0, 1.0]), ("ParamSleevePhysX", [-1.0, 0.0, 1.0])]
-            )
+            sl_axes = [(pname, [-1.0, 0.0, 1.0]), ("ParamSleevePhysX", [-1.0, 0.0, 1.0])]
 
-            def _warp_sleeve(pts: np.ndarray, combo: Tuple[float, ...], sg=sgn, sb=sbox, piv=sh, has_ap=(side == "r" and has_arm_raise)) -> np.ndarray:
-                if has_ap:
-                    ang_deg = 10.0 * combo[0] - 28.0 * min(1.0, combo[1] / 0.48) + 2.8 * combo[2]
-                else:
-                    ang_deg = sg * (10.0 * combo[0] + 2.8 * combo[1])
+            def _warp_sleeve(pts: np.ndarray, combo: Tuple[float, ...], sg=sgn, sb=sbox, piv=sh) -> np.ndarray:
+                ang_deg = sg * (10.0 * combo[0] + 2.8 * combo[1])
                 if abs(ang_deg) < 1e-5:
                     return pts
                 # w = 0 at torso-facing armpit & top shoulder cap, w = 1 at outer cuff!
@@ -641,75 +604,38 @@ def _build_deformer_tree(
         r_sh = tuple(float(v) for v in rj.get("shoulder", bp.get("shoulder_right", (780.0, 488.0))))
         r_el = tuple(float(v) for v in rj.get("elbow", (994.0, 552.0)))
         r_wr = tuple(float(v) for v in rj.get("wrist", (934.5, 364.0)))
-        # Unified continuous skinning warp for the ENTIRE raised arm (sleeve + upperarm + forearm + hand):
-        # Torso shoulder seam stays 100% pinned (w_sh=0 -> ZERO wedge tear at the shoulder!),
-        # sleeve + bicep bend smoothly together (ZERO cuff separation!), and forearm bends cleanly above the elbow!
-        raise_all_layers = (
-            by_role.get("arm_raise_r_upper", [])
-            + by_role.get("arm_raise_r_fore", [])
-            + by_role.get("arm_raise_r_hand", [])
-        )
-        ra_box = _union_box(raise_all_layers, pad=24.0)
-        seam_x = ra_box[0] + 0.14 * ra_box[2]
-
-        def _warp_raise_unified(pts: np.ndarray, combo: Tuple[float, ...]) -> np.ndarray:
-            arm_r, ap = combo
-            lift_rem = max(0.0, (1.0 - ap) / 0.48)
-            sh_ang = -4.5 * arm_r + 14.0 * lift_rem
-            el_ang = -14.0 * arm_r + 8.0 * lift_rem
-            out = pts.copy()
-
-            # 1. Shoulder-pinned continuous rotation (0% at torso seam -> 100% past upperarm!)
-            if abs(sh_ang) > 1e-5:
-                w_sh = smoothstep((out[:, 0] - seam_x) / max(r_el[0] - seam_x, 80.0 * s))
-                rad = np.radians(sh_ang * w_sh)
-                cs, sn = np.cos(rad), np.sin(rad)
-                dx = out[:, 0] - r_sh[0]
-                dy = out[:, 1] - r_sh[1]
-                out[:, 0] = r_sh[0] + dx * cs - dy * sn
-                out[:, 1] = r_sh[1] + dx * sn + dy * cs
-
-            # 2. Elbow-pinned continuous forearm bend (0% at bicep/elbow -> 100% up the vertical forearm & hand!)
-            if abs(el_ang) > 1e-5:
-                # Track displaced elbow pivot cleanly
-                el_pt = np.array([[r_el[0], r_el[1]]], dtype=np.float64)
-                if abs(sh_ang) > 1e-5:
-                    r0 = math.radians(sh_ang)
-                    ex, ey = r_el[0] - r_sh[0], r_el[1] - r_sh[1]
-                    el_cur = (r_sh[0] + ex * math.cos(r0) - ey * math.sin(r0), r_sh[1] + ex * math.sin(r0) + ey * math.cos(r0))
-                else:
-                    el_cur = r_el
-                w_el = smoothstep((el_cur[1] - out[:, 1]) / max(r_el[1] - r_wr[1], 70.0 * s)) * smoothstep((out[:, 0] - (r_sh[0] + 45.0 * s)) / (80.0 * s))
-                rad2 = np.radians(el_ang * w_el)
-                cs2, sn2 = np.cos(rad2), np.sin(rad2)
-                dx2 = out[:, 0] - el_cur[0]
-                dy2 = out[:, 1] - el_cur[1]
-                out[:, 0] = el_cur[0] + dx2 * cs2 - dy2 * sn2
-                out[:, 1] = el_cur[1] + dx2 * sn2 + dy2 * cs2
-            return out
-
+        # Commercial Pose Standard: 100% PURE RIGID rotation (ZERO Warp scaling -> 1:1 original fingers & zero distortion!)
+        # Shoulder/Sleeve/Upperarm stay rock-solid (tiny +-2 deg gentle sway -> zero shoulder tear!),
+        # while Forearm & Hand wave cleanly & rigidly around the exact ball-joint elbow & wrist pivots!
         deformers.append(
-            _make_warp(
-                "WarpArmRaiseR_Unified",
+            _make_rot(
+                "RotArmRaiseR_Upper",
                 "RotTorsoBreath",
-                ra_box,
-                6,
-                6,
-                [("ParamArmR", [-1.0, 0.0, 1.0]), ("ParamArmPose", [0.0, 0.52, 1.0])],
-                _warp_raise_unified,
+                r_sh,
+                [("ParamArmR", [-1.0, 0.0, 1.0]), ("ParamBreath", [0.0, 1.0])],
+                lambda c: (0.0, -1.5 * s * c[1], -2.0 * c[0] + 0.8 * c[1], 1.0),
+            )
+        )
+        deformers.append(
+            _make_rot(
+                "RotArmRaiseR_Fore",
+                "RotArmRaiseR_Upper",
+                r_el,
+                [("ParamArmR", [-1.0, 0.0, 1.0])],
+                lambda c: (0.0, 0.0, -13.0 * c[0], 1.0),
             )
         )
         deformers.append(
             _make_rot(
                 "RotArmRaiseR_Hand",
-                "WarpArmRaiseR_Unified",
+                "RotArmRaiseR_Fore",
                 r_wr,
                 [("ParamArmR", [-1.0, 0.0, 1.0])],
-                lambda c: (0.0, 0.0, -11.0 * c[0], 1.0),
+                lambda c: (0.0, 0.0, -10.0 * c[0], 1.0),
             )
         )
-        role_parent["arm_raise_r_upper"] = "WarpArmRaiseR_Unified"
-        role_parent["arm_raise_r_fore"] = "WarpArmRaiseR_Unified"
+        role_parent["arm_raise_r_upper"] = "RotArmRaiseR_Upper"
+        role_parent["arm_raise_r_fore"] = "RotArmRaiseR_Fore"
         role_parent["arm_raise_r_hand"] = "RotArmRaiseR_Hand"
 
     # 7. Rigid Anatomical Cylindrical Neck (NO rubbery neck distortion!) + Sliding Under-Jaw Cast Shadow
@@ -1613,16 +1539,16 @@ def build_motions() -> Dict[str, dict]:
         },
     )
 
-    # 4. Greeting Wave (continuous kinetic lift -> crisp snap handoff -> smooth wave -> lower!)
+    # 4. Greeting Wave (commercial crisp Pose switch -> pure rigid forearm+hand wave -> crisp return!)
     motions["Greet_Wave"] = sample_motion_curves(
         3.2,
         fps,
         {
-            "ParamArmPose": [(0.0, 0.0), (0.36, 0.46), (0.42, 0.54), (0.68, 1.0), (2.45, 1.0), (2.75, 0.54), (2.82, 0.46), (3.2, 0.0)],
-            "ParamArmR": [(0.0, 0.0), (0.75, 0.85), (1.15, -0.85), (1.55, 0.85), (1.95, -0.85), (2.35, 0.6), (3.2, 0.0)],
-            "ParamAngleZ": [(0.0, 0.0), (0.6, 12.0), (2.2, 10.0), (3.2, 0.0)],
-            "ParamMouthForm": [(0.0, 0.0), (0.4, 0.9), (2.6, 0.8), (3.2, 0.0)],
-            "ParamMouthOpenY": [(0.0, 0.0), (0.6, 0.45), (1.2, 0.15), (1.8, 0.50), (2.4, 0.10), (3.2, 0.0)],
+            "ParamArmPose": [(0.0, 0.0), (0.10, 1.0), (3.05, 1.0), (3.16, 0.0), (3.2, 0.0)],
+            "ParamArmR": [(0.0, 0.0), (0.45, 0.90), (0.95, -0.85), (1.45, 0.90), (1.95, -0.85), (2.45, 0.70), (2.95, 0.0), (3.2, 0.0)],
+            "ParamAngleZ": [(0.0, 0.0), (0.5, 10.0), (2.4, 9.0), (3.2, 0.0)],
+            "ParamMouthForm": [(0.0, 0.0), (0.35, 0.9), (2.7, 0.8), (3.2, 0.0)],
+            "ParamMouthOpenY": [(0.0, 0.0), (0.55, 0.45), (1.15, 0.15), (1.75, 0.50), (2.35, 0.10), (3.2, 0.0)],
         },
     )
 
