@@ -641,36 +641,61 @@ def _build_deformer_tree(
         r_sh = tuple(float(v) for v in rj.get("shoulder", bp.get("shoulder_right", (780.0, 488.0))))
         r_el = tuple(float(v) for v in rj.get("elbow", (994.0, 552.0)))
         r_wr = tuple(float(v) for v in rj.get("wrist", (934.5, 364.0)))
-        # Starts lowered at ParamArmPose=0.52 and smoothly unfolds upward into full wave at 1.0!
+        # Shoulder lifts the entire raised arm (sleeve + upperarm + forearm + hand) as ONE connected unit!
         deformers.append(
             _make_rot(
                 "RotArmRaiseR_Upper",
                 "RotTorsoBreath",
                 r_sh,
                 [("ParamArmR", [-1.0, 0.0, 1.0]), ("ParamArmPose", [0.0, 0.52, 1.0])],
-                lambda c: (0.0, 0.0, -8.0 * c[0] + 26.0 * max(0.0, (1.0 - c[1]) / 0.48), 1.0),
+                lambda c: (0.0, 0.0, -5.0 * c[0] + 18.0 * max(0.0, (1.0 - c[1]) / 0.48), 1.0),
             )
         )
-        deformers.append(
-            _make_rot(
-                "RotArmRaiseR_Fore",
-                "RotArmRaiseR_Upper",
-                r_el,
-                [("ParamArmR", [-1.0, 0.0, 1.0]), ("ParamArmPose", [0.0, 0.52, 1.0])],
-                lambda c: (0.0, 0.0, -14.0 * c[0] + 22.0 * max(0.0, (1.0 - c[1]) / 0.48), 1.0),
+        # Elbow-pinned forearm bend: keeps bicep/upperarm 100% locked inside the sleeve while bending ONLY the vertical forearm above the elbow!
+        rf_layers = by_role.get("arm_raise_r_fore", [])
+        if rf_layers:
+            rf_box = _union_box(rf_layers, pad=16.0)
+
+            def _warp_raise_fore(pts: np.ndarray, combo: Tuple[float, ...], el=r_el) -> np.ndarray:
+                ang_deg = -14.0 * combo[0] + 10.0 * max(0.0, (1.0 - combo[1]) / 0.48)
+                if abs(ang_deg) < 1e-5:
+                    return pts
+                # w = 0 at & below elbow (bicep stays 100% locked to sleeve/upperarm!), ramps smoothly to 1.0 up the forearm!
+                w = smoothstep((el[1] - pts[:, 1]) / max(el[1] - r_wr[1], 60.0 * s))
+                rad = np.radians(ang_deg * w)
+                cs, sn = np.cos(rad), np.sin(rad)
+                dx = pts[:, 0] - el[0]
+                dy = pts[:, 1] - el[1]
+                pts[:, 0] = el[0] + dx * cs - dy * sn
+                pts[:, 1] = el[1] + dx * sn + dy * cs
+                return pts
+
+            deformers.append(
+                _make_warp(
+                    "WarpArmRaiseR_Fore",
+                    "RotArmRaiseR_Upper",
+                    rf_box,
+                    4,
+                    5,
+                    [("ParamArmR", [-1.0, 0.0, 1.0]), ("ParamArmPose", [0.0, 0.52, 1.0])],
+                    _warp_raise_fore,
+                )
             )
-        )
+            role_parent["arm_raise_r_fore"] = "WarpArmRaiseR_Fore"
+            hand_parent = "WarpArmRaiseR_Fore"
+        else:
+            hand_parent = "RotArmRaiseR_Upper"
+
         deformers.append(
             _make_rot(
                 "RotArmRaiseR_Hand",
-                "RotArmRaiseR_Fore",
+                hand_parent,
                 r_wr,
                 [("ParamArmR", [-1.0, 0.0, 1.0])],
-                lambda c: (0.0, 0.0, -10.0 * c[0], 1.0),
+                lambda c: (0.0, 0.0, -12.0 * c[0], 1.0),
             )
         )
         role_parent["arm_raise_r_upper"] = "RotArmRaiseR_Upper"
-        role_parent["arm_raise_r_fore"] = "RotArmRaiseR_Fore"
         role_parent["arm_raise_r_hand"] = "RotArmRaiseR_Hand"
 
     # 7. Rigid Anatomical Cylindrical Neck (NO rubbery neck distortion!) + Sliding Under-Jaw Cast Shadow
