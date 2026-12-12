@@ -1921,7 +1921,7 @@ def compile_puppet(
             motions=motions,
             metadata={
                 "generator": "OpenRig2D",
-                "license": "MIT",
+                "license": "GPL-3.0-only",
                 "atlas_size": atlas_size,
                 "atlas_scale": atlas_scale,
                 "min_uv_tile_px": min_uv_px,

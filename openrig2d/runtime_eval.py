@@ -878,7 +878,7 @@ def render_showcase_video(
                 dr.text((pad_x + 20, pad_y + 14), title, fill=(242, 248, 255, 255), font=font_big)
                 dr.text((pad_x + 20, pad_y + 14 + int(height * 0.044)), sub, fill=(148, 197, 255, 235), font=font_sub)
 
-                wm = "OpenRig2D · MIT Open-Source · 100% Zero-Live2D Engine"
+                wm = "OpenRig2D · GPLv3 Open-Source · 100% Zero-Live2D Engine"
                 dr.text((width - int(width * 0.32), height - int(height * 0.048)), wm, fill=(180, 200, 225, 190), font=font_sub)
 
                 proc.stdin.write(np.asarray(pil_frame, dtype=np.uint8).tobytes())

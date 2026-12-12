@@ -1,5 +1,5 @@
 /**
- * OpenRig2D WebGL2 Real-Time Puppet Engine (MIT License · Zero Dependencies)
+ * OpenRig2D WebGL2 Real-Time Puppet Engine (GNU GPL v3 · Zero Dependencies)
  *
  * Exact mathematical twin of openrig2d/runtime_eval.py:
  *   - Multi-axis tensor-product keyform interpolation

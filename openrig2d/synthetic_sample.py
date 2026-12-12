@@ -1,4 +1,4 @@
-"""MIT-Licensed Synthetic Stylized Demo Character Generator for OpenRig2D.
+"""GPLv3-Licensed Synthetic Stylized Demo Character Generator for OpenRig2D.
 
 Generates a clean 20-layer anime-proportioned demo character (512x768) + `manifest.json` +
 `character_rig_config.json` with ZERO external art assets so CI (Windows/macOS/Linux) and

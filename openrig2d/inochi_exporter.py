@@ -265,7 +265,7 @@ def export_inochi2d(puppet_dir: Path, out_path: Path, *, bake_params: bool = Tru
         "meta": {
             "name": rt.name,
             "version": "1.0-alpha",
-            "rigger": "OpenRig2D (MIT)",
+            "rigger": "OpenRig2D (GPLv3)",
             "artist": "",
             "rights": None,
             "copyright": "",

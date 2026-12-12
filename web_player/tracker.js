@@ -1,5 +1,5 @@
 /**
- * OpenRig2D Real-Time 60fps Webcam Face Tracker (MIT License)
+ * OpenRig2D Real-Time 60fps Webcam Face Tracker (GNU GPL v3)
  * Powered by MediaPipe Tasks Vision FaceLandmarker (loaded on-demand from jsDelivr CDN).
  * Features EMA anti-jitter smoothing + neutral-pose auto-calibration.
  */

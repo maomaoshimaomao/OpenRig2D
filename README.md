@@ -4,7 +4,7 @@
 > **纯开源 · 零商业闭源依赖 · 全平台（Windows / macOS / Linux）2D 自动绑骨与实时驱动引擎**
 
 [![CI](https://img.shields.io/badge/CI-Windows%20%7C%20macOS%20%7C%20Linux-2563eb)](#)
-[![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](LICENSE)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-10b981.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776ab.svg)](#)
 [![WebGL2](https://img.shields.io/badge/Runtime-WebGL2%20%2B%20Inochi2D-7c3aed.svg)](#)
 
@@ -67,7 +67,7 @@ git clone https://github.com/YOUR_USERNAME/OpenRig2D.git
 cd OpenRig2D
 pip install -r requirements.txt
 
-# 1. Generate the built-in MIT synthetic demo character, compile .op2d + .inx + QA sheet
+# 1. Generate the built-in GPLv3 synthetic demo character, compile .op2d + .inx + QA sheet
 python -m openrig2d.cli demo --out builds/demo
 
 # 2. Launch the WebGL2 Studio + MediaPipe Webcam Tracker in your browser
@@ -127,7 +127,7 @@ python tests/test_openrig2d.py
 
 ## 📜 License & Clean-Room Statement / 开源协议与净室声明
 
-- Released under the **[MIT License](LICENSE)**.
+- Released under the **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)** — free to use, study, modify, and share; derivative distributions must remain open-source under GPL v3.
 - **100% Clean-Room Implementation**: OpenRig2D contains **zero** third-party proprietary runtimes, SDKs, libraries, or private character artwork.
-- Built-in demo art is generated procedurally by [`openrig2d/synthetic_sample.py`](openrig2d/synthetic_sample.py) under MIT.
+- Built-in demo art is generated procedurally by [`openrig2d/synthetic_sample.py`](openrig2d/synthetic_sample.py) under GPL v3.
 - Inochi2D `.inx` export writes to the open community binary container specification for interoperability with the BSD-2-Clause [Inochi2D](https://github.com/Inochi2D) ecosystem.

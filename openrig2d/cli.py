@@ -1,7 +1,7 @@
 """Unified Cross-Platform CLI for OpenRig2D (Windows / macOS / Linux).
 
 Commands:
-  openrig2d demo         --out builds/demo          Generate MIT synthetic character, compile .op2d + .inx + QA sheet
+  openrig2d demo         --out builds/demo          Generate GPLv3 synthetic character, compile .op2d + .inx + QA sheet
   openrig2d build        --layers ... --out ...     Compile layered PNGs -> .op2d (supports --mode qa|expressions|textures|full)
   openrig2d export-inx   --model ... --out ...      Export compiled .op2d -> Inochi2D .inx / .inp binary
   openrig2d diagnose     --model ... --out ...      Render 2x4 visual QA contact sheet
@@ -65,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="openrig2d", description="OpenRig2D — 100% Open-Source 2D Auto-Rigging & Real-Time Puppet Engine.")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_demo = sub.add_parser("demo", help="Generate MIT synthetic character and build .op2d + .inx + QA sheet.")
+    p_demo = sub.add_parser("demo", help="Generate GPLv3 synthetic character and build .op2d + .inx + QA sheet.")
     p_demo.add_argument("--out", type=Path, default=Path("builds/demo"), help="Output directory")
     p_demo.add_argument("--atlas-size", type=int, default=2048)
 
