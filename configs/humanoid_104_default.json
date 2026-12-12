@@ -32,10 +32,10 @@
     "knee_right": [708.0, 1340.0],
     "ankle_right": [700.0, 1852.0],
     "shoulder_left": [496.0, 488.0],
-    "elbow_left": [386.0, 756.0],
+    "elbow_left": [398.5, 760.0],
     "wrist_left": [304.0, 922.0],
     "shoulder_right": [780.0, 488.0],
-    "elbow_right": [890.0, 756.0],
+    "elbow_right": [875.5, 760.0],
     "wrist_right": [972.0, 922.0]
   },
   "body_and_skirt_tuning": {
