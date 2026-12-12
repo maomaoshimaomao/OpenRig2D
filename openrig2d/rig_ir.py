@@ -87,6 +87,45 @@ class WarpDeformer:
 
 
 @dataclass
+class SkinBone:
+    id: str
+    parent: int  # -1 for root bone within SkinDeformer, else index of parent bone
+    origin: Tuple[float, float]
+    axes: List[Tuple[str, List[float]]] = field(default_factory=list)
+    keyforms: List[Dict[str, Any]] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "parent": int(self.parent),
+            "origin": [round(float(self.origin[0]), 4), round(float(self.origin[1]), 4)],
+            "axes": [{"param": p, "keys": [round(float(k), 4) for k in ks]} for p, ks in self.axes],
+            "keyforms": self.keyforms,
+        }
+
+
+@dataclass
+class SkinDeformer:
+    """True 2D Skeletal Linear Blend Skinning (LBS) Deformer (Spine2D / glTF-style).
+
+    Each child ArtMesh carries sparse per-vertex `(skin_indices, skin_weights)` (2 bones per vertex).
+    Produces C2-continuous joint bends (zero 2px paper-doll step!) while keeping rigid distal segments
+    (hands/fingers with weight=1.0 on WristBone) 100% 1:1 unstretched!
+    """
+    id: str
+    parent_id: Optional[str]
+    bones: List[SkinBone] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "type": "skin",
+            "parent": self.parent_id,
+            "bones": [b.to_dict() for b in self.bones],
+        }
+
+
+@dataclass
 class ArtMesh:
     id: str
     name: str
@@ -104,9 +143,13 @@ class ArtMesh:
     # Each keyform: {"opacity": float, "positions": optional flat list of (N*2) floats in parent space}
     # If positions omitted on a keyform, rest positions_local are used (huge JSON size savings for opacity-only switches!)
     keyforms: List[Dict[str, Any]] = field(default_factory=list)
+    # Optional 2D Skeletal Skinning (LBS) sparse weights when parent is a SkinDeformer:
+    # skin_indices: (N, 2) int16 bone indices; skin_weights: (N, 2) float32 weights summing to 1.0
+    skin_indices: Optional[np.ndarray] = None
+    skin_weights: Optional[np.ndarray] = None
 
     def to_dict(self) -> dict:
-        return {
+        out = {
             "id": self.id,
             "name": self.name,
             "parent": self.parent_id,
@@ -121,6 +164,10 @@ class ArtMesh:
             "axes": [{"param": p, "keys": [round(float(k), 4) for k in ks]} for p, ks in self.axes],
             "keyforms": self.keyforms,
         }
+        if self.skin_indices is not None and self.skin_weights is not None:
+            out["skin_indices"] = [int(i) for i in self.skin_indices.ravel()]
+            out["skin_weights"] = [round(float(w), 4) for w in self.skin_weights.ravel()]
+        return out
 
 
 @dataclass

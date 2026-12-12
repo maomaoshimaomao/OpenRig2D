@@ -210,11 +210,40 @@ def test_clean_room_repo_hygiene():
     print("[PASS] test_clean_room_repo_hygiene")
 
 
+def test_skeletal_skinning_lbs():
+    """Verify 2D Skeletal Linear Blend Skinning (LBS): weight normalization, smooth bone bend, and zero-NaN eval."""
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        layers_dir, cfg_path = generate_synthetic_demo(root / "src")
+        model_dir = root / "model"
+        compile_puppet(layers_dir, model_dir, config_path=cfg_path, atlas_size=1024)
+        data = json.loads((model_dir / "puppet.json").read_text(encoding="utf-8"))
+
+        skin_defs = [d for d in data["deformers"] if d["type"] == "skin"]
+        assert len(skin_defs) >= 2, f"Expected SkinArm_L and SkinArm_R SkinDeformers, got {len(skin_defs)}"
+        skinned_meshes = [m for m in data["meshes"] if "skin_weights" in m]
+        assert len(skinned_meshes) >= 2, "Expected skinned arm meshes with per-vertex bone weights"
+        for m in skinned_meshes:
+            ws = np.asarray(m["skin_weights"], dtype=np.float32).reshape(-1, 2)
+            sums = ws.sum(axis=1)
+            assert np.allclose(sums, 1.0, atol=1e-3), f"Skin weights on {m['id']} do not sum to 1.0"
+
+        rt = PuppetRuntime(model_dir)
+        rt.reset_params()
+        rest_arm = {m["id"]: m["positions"].copy() for m in rt.evaluate_meshes()}["Mesh_upperarm_screen_left"]
+        rt.set_param("ParamArmL", 1.0)
+        moved_arm = {m["id"]: m["positions"].copy() for m in rt.evaluate_meshes()}["Mesh_upperarm_screen_left"]
+        disp = float(np.max(np.abs(moved_arm - rest_arm)))
+        assert disp > 5.0 and np.all(np.isfinite(moved_arm)), f"Skinned arm failed to deform cleanly (disp={disp})"
+        print("[PASS] test_skeletal_skinning_lbs")
+
+
 def main() -> int:
     test_end_to_end_synthetic_and_inochi2d()
     test_p0_1_strict_qa_gate()
     test_p0_2_atomic_zero_clobber_and_p0_3_alpha_fingerprint()
     test_anti_jitter_physics_and_webcam_safe_idle()
+    test_skeletal_skinning_lbs()
     test_clean_room_repo_hygiene()
     print("\nALL OPENRIG2D TESTS PASSED!")
     return 0

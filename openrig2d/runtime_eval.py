@@ -125,6 +125,12 @@ class PuppetRuntime:
                     kf_pos.append(None)
             rec["_kf_op"] = kf_op
             rec["_kf_pos"] = kf_pos
+            if "skin_indices" in m and "skin_weights" in m:
+                rec["_skin_idx"] = np.asarray(m["skin_indices"], dtype=np.int32).reshape(-1, 2)
+                rec["_skin_w"] = np.asarray(m["skin_weights"], dtype=np.float32).reshape(-1, 2)
+            else:
+                rec["_skin_idx"] = None
+                rec["_skin_w"] = None
             self.meshes.append(rec)
         self.meshes.sort(key=lambda x: (x["draw_order"], x["id"]))
 
@@ -230,6 +236,45 @@ class PuppetRuntime:
         # 1. Pre-evaluate all deformer current states once per frame
         def_state: Dict[str, Any] = {}
         for did, d in self.deformers.items():
+            if d["type"] == "skin":
+                # Compute world-relative 2x3 affine matrix [a, b, tx; c, d, ty] per bone (parent before child)
+                mats: List[Tuple[float, float, float, float, float, float]] = []
+                for bone in d["bones"]:
+                    if bone["axes"] and bone["keyforms"]:
+                        bws = _keyform_weights(bone["axes"], self.params)
+                        ox = oy = ang = sc = 0.0
+                        for idx, w in bws:
+                            kf = bone["keyforms"][idx]
+                            ox += kf["origin"][0] * w
+                            oy += kf["origin"][1] * w
+                            ang += kf["angle"] * w
+                            sc += kf["scale"] * w
+                    else:
+                        ox, oy = bone["origin"][0], bone["origin"][1]
+                        ang, sc = 0.0, 1.0
+                    rad = math.radians(ang)
+                    cs, sn = math.cos(rad) * sc, math.sin(rad) * sc
+                    rx, ry = bone["origin"][0], bone["origin"][1]
+                    # Local matrix M_loc maps rest point p -> cur_origin + R*S*(p - rest_origin)
+                    la, lb = cs, -sn
+                    ltx = ox - (la * rx + lb * ry)
+                    lc, ld = sn, cs
+                    lty = oy - (lc * rx + ld * ry)
+                    p_idx = int(bone["parent"])
+                    if p_idx >= 0:
+                        pa, pb, ptx, pc, pd, pty = mats[p_idx]
+                        ma = pa * la + pb * lc
+                        mb = pa * lb + pb * ld
+                        mtx = pa * ltx + pb * lty + ptx
+                        mc = pc * la + pd * lc
+                        md = pc * lb + pd * ld
+                        mty = pc * ltx + pd * lty + pty
+                        mats.append((ma, mb, mtx, mc, md, mty))
+                    else:
+                        mats.append((la, lb, ltx, lc, ld, lty))
+                def_state[did] = ("skin", mats)
+                continue
+
             ws = _keyform_weights(d["axes"], self.params)
             if d["type"] == "rotation":
                 ox = oy = ang = sc = 0.0
@@ -279,7 +324,27 @@ class PuppetRuntime:
             cur_parent = m.get("parent")
             while cur_parent is not None:
                 st = def_state[cur_parent]
-                if st[0] == "warp":
+                if st[0] == "skin":
+                    mats = st[1]
+                    s_idx = m["_skin_idx"]
+                    s_w = m["_skin_w"]
+                    if s_idx is not None and s_w is not None:
+                        out_p = np.zeros_like(pts, dtype=np.float32)
+                        px = pts[:, 0]
+                        py = pts[:, 1]
+                        for slot in (0, 1):
+                            b_col = s_idx[:, slot]
+                            w_col = s_w[:, slot]
+                            for bi in np.unique(b_col):
+                                mask_b = (b_col == bi) & (w_col > 1e-6)
+                                if not np.any(mask_b):
+                                    continue
+                                ma, mb, mtx, mc, md, mty = mats[int(bi)]
+                                wb = w_col[mask_b]
+                                out_p[mask_b, 0] += wb * (ma * px[mask_b] + mb * py[mask_b] + mtx)
+                                out_p[mask_b, 1] += wb * (mc * px[mask_b] + md * py[mask_b] + mty)
+                        pts = out_p
+                elif st[0] == "warp":
                     pts = _eval_warp_points(pts, st[1], st[2], st[3], st[4])
                 else:
                     _, rx, ry, cx, cy, cs, sn = st

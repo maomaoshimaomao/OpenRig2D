@@ -37,11 +37,13 @@ from .rig_ir import (
     PhysicsChain,
     PuppetModel,
     RotationDeformer,
+    SkinBone,
+    SkinDeformer,
     WarpDeformer,
     normalize_physics_inputs,
     sample_motion_curves,
 )
-from .rig_math import VolumetricSkull3D, asymmetric_blink_keyframes, lattice_min_area_ratio, smoothstep
+from .rig_math import VolumetricSkull3D, asymmetric_blink_keyframes, lattice_min_area_ratio, smootherstep, smoothstep
 
 
 # ---------------------------------------------------------------------------
@@ -188,6 +190,96 @@ def _make_rot(
     return RotationDeformer(id=did, parent_id=parent_id, origin=origin, axes=axes, keyforms=kfs)
 
 
+def _make_skin_bone(
+    bid: str,
+    parent_idx: int,
+    origin: Tuple[float, float],
+    axes: List[Tuple[str, List[float]]],
+    fn: Callable[[Tuple[float, ...]], Tuple[float, float, float, float]],
+) -> SkinBone:
+    ox, oy = origin
+    kfs: List[Dict[str, Any]] = []
+    if axes:
+        for combo in itertools.product(*(ks for _, ks in axes)):
+            dx, dy, ang, sc = fn(combo)
+            kfs.append({
+                "origin": [round(ox + dx, 4), round(oy + dy, 4)],
+                "angle": round(float(ang), 4),
+                "scale": round(float(sc), 5),
+            })
+    return SkinBone(id=bid, parent=parent_idx, origin=origin, axes=axes, keyforms=kfs)
+
+
+def _compute_arm_skin_weights(
+    pts: np.ndarray,
+    role: str,
+    side_sgn: float,
+    sh: Tuple[float, float],
+    el: Tuple[float, float],
+    wr: Tuple[float, float],
+    sleeve_box: Optional[Tuple[float, float, float, float]],
+    scale: float,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Compute C2-continuous 2-bone LBS weights for a 4-bone arm skeleton:
+      Bone 0 = TorsoAnchor (identity, locks sleeve seam to torso)
+      Bone 1 = UpperArm (pivots at shoulder)
+      Bone 2 = ForeArm (pivots at elbow)
+      Bone 3 = Hand (pivots at wrist; palm & fingers stay 100% rigid on Bone 3!)
+    """
+    n = len(pts)
+    idx = np.zeros((n, 2), dtype=np.int16)
+    wts = np.zeros((n, 2), dtype=np.float32)
+
+    if role.startswith("sleeve_") and sleeve_box is not None:
+        sb = sleeve_box
+        u_norm = (pts[:, 0] - sb[0]) / max(sb[2], 1.0)
+        v_norm = (pts[:, 1] - sb[1]) / max(sb[3], 1.0)
+        w_u = smootherstep(((1.0 - u_norm) - 0.22) / 0.58) if side_sgn < 0.0 else smootherstep((u_norm - 0.22) / 0.58)
+        w_up = w_u * smootherstep((v_norm - 0.10) / 0.35)
+        idx[:, 0] = 0
+        idx[:, 1] = 1
+        wts[:, 0] = (1.0 - w_up).astype(np.float32)
+        wts[:, 1] = w_up.astype(np.float32)
+        return idx, wts
+
+    # Unit vector along forearm from elbow to wrist
+    vx, vy = wr[0] - el[0], wr[1] - el[1]
+    vlen = max(float(math.hypot(vx, vy)), 1e-4)
+    vx /= vlen
+    vy /= vlen
+    proj_el = (pts[:, 0] - el[0]) * vx + (pts[:, 1] - el[1]) * vy
+    proj_wr = (pts[:, 0] - wr[0]) * vx + (pts[:, 1] - wr[1]) * vy
+
+    el_band = 30.0 * scale
+    wr_band = 14.0 * scale
+
+    if role.endswith("_hand"):
+        # Wrist crease smoothly blends Bone 2 -> Bone 3; entire palm & fingers are 100% rigid Bone 3!
+        t_wr = smootherstep((proj_wr + wr_band * 0.6) / max(wr_band * 1.4, 6.0))
+        idx[:, 0] = 2
+        idx[:, 1] = 3
+        wts[:, 0] = (1.0 - t_wr).astype(np.float32)
+        wts[:, 1] = t_wr.astype(np.float32)
+        return idx, wts
+
+    # Upperarm + Forearm share the EXACT SAME continuous weight field around the elbow -> ZERO 2px step!
+    t_el = smootherstep((proj_el + el_band) / max(2.0 * el_band, 12.0))
+    t_wr = smootherstep((proj_wr + wr_band) / max(2.0 * wr_band, 8.0))
+    in_wrist = proj_wr > -wr_band
+    # Default zone: Bone 1 <-> Bone 2 across the elbow
+    idx[:, 0] = 1
+    idx[:, 1] = 2
+    wts[:, 0] = (1.0 - t_el).astype(np.float32)
+    wts[:, 1] = t_el.astype(np.float32)
+    # Wrist transition zone: Bone 2 <-> Bone 3
+    if np.any(in_wrist):
+        idx[in_wrist, 0] = 2
+        idx[in_wrist, 1] = 3
+        wts[in_wrist, 0] = (1.0 - t_wr[in_wrist]).astype(np.float32)
+        wts[in_wrist, 1] = t_wr[in_wrist].astype(np.float32)
+    return idx, wts
+
+
 # ---------------------------------------------------------------------------
 # Layer classification & dynamic deformer tree construction
 # ---------------------------------------------------------------------------
@@ -292,8 +384,8 @@ def _build_deformer_tree(
     cfg: Dict[str, Any],
     skull: VolumetricSkull3D,
     raised_joints: Optional[Dict[str, List[float]]] = None,
-) -> Tuple[List[Any], Dict[str, str]]:
-    """Build topological parent-before-child Rotation + Warp Deformer tree & layer->parent mapping."""
+) -> Tuple[List[Any], Dict[str, str], Dict[str, Tuple[np.ndarray, np.ndarray]]]:
+    """Build topological parent-before-child Rotation/Warp/Skin Deformer tree & per-layer bindings."""
     by_id = {l.id: l for l in tri_layers}
     by_role: Dict[str, List[TriangulatedLayer]] = {}
     for l in tri_layers:
@@ -316,6 +408,7 @@ def _build_deformer_tree(
 
     deformers: List[Any] = []
     role_parent: Dict[str, str] = {}
+    layer_skin_bindings: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
 
     # 1. Root Body Z / Sway / Lean
     hip_shift = float(bst.get("hip_body_x_shift_px", 6.5 * s))
@@ -534,7 +627,7 @@ def _build_deformer_tree(
         )
         role_parent["chest_bow"] = "RotChestBow"
 
-    # 6. Arms L/R (100% Pure Rigid Ball-Joint Rotation — ZERO stretching, ZERO warp distortion!)
+    # 6. Arms L/R — True 2D Skeletal Linear Blend Skinning (LBS: C2-smooth elbows + pinned shoulders + 100% rigid 1:1 hands!)
     has_arm_raise = any(k.startswith("arm_raise_r") for k in by_role)
     for side, sgn, pname in (("l", -1.0, "ParamArmL"), ("r", 1.0, "ParamArmR")):
         side_w = "left" if side == "l" else "right"
@@ -542,62 +635,46 @@ def _build_deformer_tree(
         el = tuple(float(v) for v in bp.get(f"elbow_{side_w}", (sh[0] + sgn * 90.0 * s, sh[1] + 240.0 * s)))
         wr = tuple(float(v) for v in bp.get(f"wrist_{side_w}", (el[0] + sgn * 70.0 * s, el[1] + 160.0 * s)))
 
-        deformers.append(
-            _make_rot(
-                f"RotShoulder_{side.upper()}",
-                "RotTorsoBreath",
+        skin_id = f"SkinArm_{side.upper()}"
+        bones = [
+            # Bone 0: TorsoAnchor (identity in torso space -> locks sleeve inner seam to torso!)
+            _make_skin_bone(f"BoneTorsoAnchor_{side.upper()}", -1, sh, [], lambda c: (0.0, 0.0, 0.0, 1.0)),
+            # Bone 1: UpperArm (pivots at shoulder)
+            _make_skin_bone(
+                f"BoneUpperArm_{side.upper()}",
+                0,
                 sh,
                 [(pname, [-1.0, 0.0, 1.0]), ("ParamSleevePhysX", [-1.0, 0.0, 1.0]), ("ParamBreath", [0.0, 1.0])],
                 lambda c, sg=sgn: (0.0, -2.5 * s * c[2], sg * (11.0 * c[0] + 2.8 * c[1] + 1.2 * c[2]), 1.0),
-            )
-        )
-        deformers.append(
-            _make_rot(
-                f"RotElbow_{side.upper()}",
-                f"RotShoulder_{side.upper()}",
+            ),
+            # Bone 2: ForeArm (pivots at exact elbow centerline)
+            _make_skin_bone(
+                f"BoneForeArm_{side.upper()}",
+                1,
                 el,
                 [(pname, [-1.0, 0.0, 1.0])],
-                lambda c, sg=sgn: (0.0, 0.0, sg * 9.0 * c[0], 1.0),
-            )
-        )
-        deformers.append(
-            _make_rot(
-                f"RotWrist_{side.upper()}",
-                f"RotElbow_{side.upper()}",
+                lambda c, sg=sgn: (0.0, 0.0, sg * 9.5 * c[0], 1.0),
+            ),
+            # Bone 3: Hand (pivots at wrist; palm & fingers get 100% rigid weight=1.0 -> zero stretch!)
+            _make_skin_bone(
+                f"BoneHand_{side.upper()}",
+                2,
                 wr,
                 [(pname, [-1.0, 0.0, 1.0])],
                 lambda c, sg=sgn: (0.0, 0.0, sg * 7.0 * c[0], 1.0),
-            )
-        )
-        role_parent[f"arm_{side}_upper"] = f"RotShoulder_{side.upper()}"
-        role_parent[f"arm_{side}_fore"] = f"RotElbow_{side.upper()}"
-        role_parent[f"arm_{side}_hand"] = f"RotWrist_{side.upper()}"
+            ),
+        ]
+        deformers.append(SkinDeformer(id=skin_id, parent_id="RotTorsoBreath", bones=bones))
 
-        # Torso-seam-pinned sleeve warp: inner armpit edge stays locked to torso while outer cuff swings cleanly with arm!
         sl_layers = by_role.get(f"sleeve_{side}", [])
-        if sl_layers:
-            sbox = _union_box(sl_layers, pad=10.0)
-            sl_axes = [(pname, [-1.0, 0.0, 1.0]), ("ParamSleevePhysX", [-1.0, 0.0, 1.0])]
+        sl_box = _union_box(sl_layers, pad=6.0) if sl_layers else None
 
-            def _warp_sleeve(pts: np.ndarray, combo: Tuple[float, ...], sg=sgn, sb=sbox, piv=sh) -> np.ndarray:
-                ang_deg = sg * (10.0 * combo[0] + 2.8 * combo[1])
-                if abs(ang_deg) < 1e-5:
-                    return pts
-                # w = 0 at torso-facing armpit & top shoulder cap, w = 1 at outer cuff!
-                u_norm = (pts[:, 0] - sb[0]) / max(sb[2], 1.0)
-                v_norm = (pts[:, 1] - sb[1]) / max(sb[3], 1.0)
-                w_u = smoothstep(((1.0 - u_norm) - 0.24) / 0.60) if sg < 0.0 else smoothstep((u_norm - 0.24) / 0.60)
-                w_outer = w_u * smoothstep((v_norm - 0.12) / 0.35)
-                rad = np.radians(ang_deg * w_outer)
-                cs, sn = np.cos(rad), np.sin(rad)
-                dx = pts[:, 0] - piv[0]
-                dy = pts[:, 1] - piv[1]
-                pts[:, 0] = piv[0] + dx * cs - dy * sn
-                pts[:, 1] = piv[1] + dx * sn + dy * cs
-                return pts
-
-            deformers.append(_make_warp(f"WarpSleevePin_{side.upper()}", "RotTorsoBreath", sbox, 4, 4, sl_axes, _warp_sleeve))
-            role_parent[f"sleeve_{side}"] = f"WarpSleevePin_{side.upper()}"
+        for rkey in (f"sleeve_{side}", f"arm_{side}_upper", f"arm_{side}_fore", f"arm_{side}_hand"):
+            role_parent[rkey] = skin_id
+            for lyr in by_role.get(rkey, []):
+                layer_skin_bindings[lyr.id] = _compute_arm_skin_weights(
+                    lyr.positions_canvas, rkey, sgn, sh, el, wr, sl_box, s
+                )
 
     if has_arm_raise:
         rj = raised_joints or {}
@@ -952,7 +1029,7 @@ def _build_deformer_tree(
         role = _classify_layer(l.id)
         layer_parent[l.id] = role_parent.get(role, "RotTorsoBreath")
 
-    return deformers, layer_parent
+    return deformers, layer_parent, layer_skin_bindings
 
 
 # ---------------------------------------------------------------------------
@@ -1801,11 +1878,14 @@ def compile_puppet(
         present_ids = {l.id for l in tri_layers}
         skull = VolumetricSkull3D(cfg)
         params = build_standard_parameters(cfg, present_ids)
-        deformers, layer_parent = _build_deformer_tree(tri_layers, cfg, skull, manifest.get("raised_arm_joints_1x"))
+        deformers, layer_parent, layer_skin_bindings = _build_deformer_tree(
+            tri_layers, cfg, skull, manifest.get("raised_arm_joints_1x")
+        )
 
         meshes: List[ArtMesh] = []
         for lyr in tri_layers:
             assert lyr.uvs_atlas is not None
+            sb = layer_skin_bindings.get(lyr.id)
             am = ArtMesh(
                 id=lyr.id,
                 name=lyr.name,
@@ -1816,6 +1896,8 @@ def compile_puppet(
                 positions_local=lyr.positions_canvas.copy(),
                 uvs=lyr.uvs_atlas,
                 indices=lyr.indices,
+                skin_indices=sb[0] if sb is not None else None,
+                skin_weights=sb[1] if sb is not None else None,
             )
             _apply_mesh_bindings(am, meta_by_id[lyr.id], cfg, skull, present_ids)
             meshes.append(am)

@@ -255,6 +255,8 @@ export class OpenRig2DPlayer {
         _indices: indices,
         _kfPos: kfPos,
         _kfOp: kfOp,
+        _skinIdx: m.skin_indices ? new Int16Array(m.skin_indices) : null,
+        _skinW: m.skin_weights ? new Float32Array(m.skin_weights) : null,
         _workPos: new Float32Array(posRest.length),
         _interleaved: new Float32Array((posRest.length / 2) * 4),
       };
@@ -432,6 +434,44 @@ export class OpenRig2DPlayer {
   _evalDeformers() {
     const state = new Map();
     for (const [did, d] of this.deformers) {
+      if (d.type === 'skin') {
+        const mats = [];
+        for (const bone of d.bones) {
+          let ox = bone.origin[0], oy = bone.origin[1], ang = 0, sc = 1;
+          if (bone.axes && bone.axes.length > 0 && bone.keyforms && bone.keyforms.length > 0) {
+            const bws = keyformWeights(bone.axes, this.params);
+            ox = 0; oy = 0; ang = 0; sc = 0;
+            for (const [idx, w] of bws) {
+              const kf = bone.keyforms[idx];
+              ox += kf.origin[0] * w;
+              oy += kf.origin[1] * w;
+              ang += kf.angle * w;
+              sc += kf.scale * w;
+            }
+          }
+          const rad = (ang * Math.PI) / 180.0;
+          const cs = Math.cos(rad) * sc, sn = Math.sin(rad) * sc;
+          const rx = bone.origin[0], ry = bone.origin[1];
+          const la = cs, lb = -sn, ltx = ox - (la * rx + lb * ry);
+          const lc = sn, ld = cs, lty = oy - (lc * rx + ld * ry);
+          if (bone.parent >= 0) {
+            const [pa, pb, ptx, pc, pd, pty] = mats[bone.parent];
+            mats.push([
+              pa * la + pb * lc,
+              pa * lb + pb * ld,
+              pa * ltx + pb * lty + ptx,
+              pc * la + pd * lc,
+              pc * lb + pd * ld,
+              pc * ltx + pd * lty + pty,
+            ]);
+          } else {
+            mats.push([la, lb, ltx, lc, ld, lty]);
+          }
+        }
+        state.set(did, { type: 'skin', mats });
+        continue;
+      }
+
       const ws = keyformWeights(d.axes, this.params);
       if (d.type === 'rotation') {
         let ox = 0, oy = 0, ang = 0, sc = 0;
@@ -528,7 +568,26 @@ export class OpenRig2DPlayer {
       while (parentId) {
         const st = defState.get(parentId);
         if (!st) break;
-        if (st.type === 'warp') {
+        if (st.type === 'skin') {
+          const sIdx = m._skinIdx, sW = m._skinW, mats = st.mats;
+          if (sIdx && sW) {
+            for (let i = 0; i < nVerts; i++) {
+              const x = pos[2 * i], y = pos[2 * i + 1];
+              const b0 = sIdx[2 * i], b1 = sIdx[2 * i + 1];
+              const w0 = sW[2 * i], w1 = sW[2 * i + 1];
+              const m0 = mats[b0];
+              let nx = w0 * (m0[0] * x + m0[1] * y + m0[2]);
+              let ny = w0 * (m0[3] * x + m0[4] * y + m0[5]);
+              if (w1 > 1e-6) {
+                const m1 = mats[b1];
+                nx += w1 * (m1[0] * x + m1[1] * y + m1[2]);
+                ny += w1 * (m1[3] * x + m1[4] * y + m1[5]);
+              }
+              pos[2 * i] = nx;
+              pos[2 * i + 1] = ny;
+            }
+          }
+        } else if (st.type === 'warp') {
           const [x0, y0, bw, bh] = st.box;
           const cols = st.cols, rows = st.rows, stride = cols + 1, g = st.grid;
           const invBw = cols / Math.max(bw, 1e-6);
