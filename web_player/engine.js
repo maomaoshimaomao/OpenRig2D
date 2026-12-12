@@ -168,6 +168,7 @@ export class OpenRig2DPlayer {
     this.activeMotion = 'Idle_BreathBlink';
     this.motionTime = 0;
     this.motionLoop = true;
+    this.manualParams = new Set(); // tracks sliders actively touched by the user
 
     this.camera = { panX: 0, panY: 0, zoom: 1.0 };
     this._maskIds = new Set();
@@ -270,11 +271,21 @@ export class OpenRig2DPlayer {
     return data;
   }
 
-  setParam(pid, val) {
+  setParam(pid, val, { manual = false } = {}) {
     const spec = this.paramSpecs.get(pid);
     const clamped = spec ? Math.max(spec.min, Math.min(spec.max, val)) : val;
     this.baseParams[pid] = clamped;
     this.params[pid] = clamped;
+    if (manual) this.manualParams.add(pid);
+  }
+
+  resetAllParams() {
+    this.manualParams.clear();
+    this.activeExpressions.clear();
+    for (const [pid, spec] of this.paramSpecs) {
+      this.baseParams[pid] = spec.default;
+      this.params[pid] = spec.default;
+    }
   }
 
   setExpression(name, enabled = true) {
@@ -293,6 +304,13 @@ export class OpenRig2DPlayer {
     this.activeMotion = name;
     this.motionTime = 0;
     this.motionLoop = loop;
+    // When triggering an explicit showcase/action motion, release manual locks on its curves
+    if (name && !name.startsWith('Idle_')) {
+      const mot = this.model?.motions?.[name];
+      if (mot) {
+        for (const c of mot.curves) this.manualParams.delete(c.param);
+      }
+    }
   }
 
   step(dt, trackerOverrides = null) {
@@ -333,7 +351,19 @@ export class OpenRig2DPlayer {
             }
           }
         }
-        this._setRuntimeParam(c.param, val);
+        // Idle motion NEVER fights user sliders: eye-open blinks multiply against the user's slider!
+        const isIdle = this.activeMotion.startsWith('Idle_');
+        if (c.param === 'ParamEyeLOpen' || c.param === 'ParamEyeROpen') {
+          if (this.manualParams.has(c.param)) {
+            this._setRuntimeParam(c.param, (this.baseParams[c.param] ?? 1.0) * val);
+          } else {
+            this._setRuntimeParam(c.param, val);
+          }
+        } else if (isIdle && this.manualParams.has(c.param)) {
+          // Keep user's manual slider value untouched during idle
+        } else {
+          this._setRuntimeParam(c.param, val);
+        }
       }
     }
 

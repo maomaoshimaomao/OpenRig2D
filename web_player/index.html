@@ -51,6 +51,7 @@
     </div>
     <div class="actions">
       <button id="btnWebcam">📷 开启摄像头面捕</button>
+      <button id="btnResetParams">🔄 重置参数</button>
       <button id="btnResetView">🎯 重置视角</button>
       <button id="btnObs">📺 OBS 透明模式</button>
     </div>
@@ -113,6 +114,11 @@
 
     document.getElementById('btnResetView').onclick = () => {
       player.camera = { panX: 0, panY: 0, zoom: 1.0 };
+    };
+    document.getElementById('btnResetParams').onclick = () => {
+      player.resetAllParams();
+      for (const b of document.querySelectorAll('#exprGrid button')) b.classList.remove('active');
+      syncSliders();
     };
     document.getElementById('btnObs').onclick = () => {
       const next = new URL(location.href);
@@ -187,12 +193,21 @@
         }
       }
 
-      // Expressions
+      // Expressions (Chinese labels with fallback)
+      const EXPR_CN = {
+        Neutral: '恢复默认', GentleSmile: '温柔微笑', BigHappySmile: '开心大笑',
+        ShyBlush: '害羞脸红', WinkLeft: '左眼眨眼', WinkRight: '右眼眨眼',
+        Surprised: '惊讶惊喜', Pout: '嘟嘴傲娇', Worried: '担忧委屈',
+        Angry: '生气皱眉', Sleepy: '犯困半眯', EyesClosedCalm: '闭眼冥想',
+        Smug: '得意坏笑', Curious: '好奇挑眉', ArmRaiseWave: '举手打招呼',
+        ...(data.metadata?.expression_labels_cn || {}),
+      };
       const exprGrid = document.getElementById('exprGrid');
       for (const name of Object.keys(data.expressions || {})) {
         if (name.startsWith('Outfit_') || name.startsWith('Toggle_')) continue;
         const btn = document.createElement('button');
-        btn.textContent = name;
+        btn.textContent = EXPR_CN[name] || name;
+        btn.title = name;
         btn.onclick = () => {
           if (name === 'Neutral') {
             player.clearExpressions();
@@ -206,11 +221,22 @@
         exprGrid.appendChild(btn);
       }
 
-      // Motions
+      // Motions (Chinese labels with fallback)
+      const MOT_CN = {
+        Idle_BreathBlink: '自然呼吸眨眼', Idle_GentleBreeze: '轻风微摆待机',
+        HeadBody_FullTurnShowcase: '3D转头全景展示', Greet_Wave: '抬手挥手打招呼',
+        Nod_Agree: '点头赞同', Shake_No: '摇头拒绝', HeadTilt_Cute: '卖萌歪头',
+        Laugh_Bounce: '开心轻跳大笑', Physics_JellySwirl: '发丝+果冻物理测试',
+        Shy_LookAway: '害羞移开视线', Surprised_Jump: '吓一跳惊喜',
+        Talk_Natural: '自然说话口型', LookAround: '四处张望',
+        Wink_Charm: '魅力抛媚眼', Sigh_Relax: '轻松叹气放松',
+        ...(data.metadata?.motion_labels_cn || {}),
+      };
       const motGrid = document.getElementById('motionGrid');
       for (const name of Object.keys(data.motions || {})) {
         const btn = document.createElement('button');
-        btn.textContent = name.replace('_', ' ');
+        btn.textContent = MOT_CN[name] || name.replace('_', ' ');
+        btn.title = name;
         if (name === player.activeMotion) btn.classList.add('active');
         btn.onclick = () => {
           [...motGrid.children].forEach((b) => b.classList.remove('active'));
@@ -241,7 +267,7 @@
         inp.oninput = () => {
           const v = Number(inp.value);
           valSpan.textContent = v.toFixed(2);
-          player.setParam(p.id, v);
+          player.setParam(p.id, v, { manual: true });
         };
         row.appendChild(head);
         row.appendChild(inp);

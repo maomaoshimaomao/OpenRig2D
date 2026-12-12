@@ -206,14 +206,18 @@ def _classify_layer(lid: str) -> str:
         return "leg_r_shoe"
     if lid in ("Mesh_skirt", "Mesh_skirt_lining_back", "Outfit1_Bottom", "Outfit2_Bottom", "Outfit3_Bottom"):
         return "skirt"
-    if lid in ("Mesh_upperarm_screen_left", "SleeveShadow_L", "Mesh_sleeve_screen_left", "Outfit1_Sleeve_L", "Outfit2_Sleeve_L", "Outfit3_Sleeve_L"):
+    if lid in ("Mesh_upperarm_screen_left", "SleeveShadow_L"):
         return "arm_l_upper"
+    if lid in ("Mesh_sleeve_screen_left", "Outfit1_Sleeve_L", "Outfit2_Sleeve_L", "Outfit3_Sleeve_L"):
+        return "sleeve_l"
     if lid == "Mesh_forearm_screen_left":
         return "arm_l_fore"
     if lid == "Mesh_hand_screen_left":
         return "arm_l_hand"
-    if lid in ("Mesh_upperarm_screen_right", "SleeveShadow_R", "Mesh_sleeve_screen_right", "Outfit1_Sleeve_R", "Outfit2_Sleeve_R", "Outfit3_Sleeve_R"):
+    if lid in ("Mesh_upperarm_screen_right", "SleeveShadow_R"):
         return "arm_r_upper"
+    if lid in ("Mesh_sleeve_screen_right", "Outfit1_Sleeve_R", "Outfit2_Sleeve_R", "Outfit3_Sleeve_R"):
+        return "sleeve_r"
     if lid == "Mesh_forearm_screen_right":
         return "arm_r_fore"
     if lid == "Mesh_hand_screen_right":
@@ -303,8 +307,10 @@ def _build_deformer_tree(
 
     pelvis = tuple(float(v) for v in bp.get("pelvis", (cw * 0.5, ch * 0.44)))
     torso_piv = tuple(float(v) for v in bp.get("torso_roll", (cw * 0.5, ch * 0.38)))
-    head_piv = tuple(float(v) for v in sk_cfg.get("head_roll_pivot", (skull.u0, skull.v0 + 140.0 * s)))
-    head_roll_max = float(sk_cfg.get("head_roll_max_deg", 17.5))
+    raw_head_piv = tuple(float(v) for v in sk_cfg.get("head_roll_pivot", (skull.u0, skull.v0 + 132.0 * s)))
+    # Anchor head roll cleanly near the upper-neck/skull-base joint so extreme Z tilts never shear off the neck
+    head_piv = (raw_head_piv[0], min(raw_head_piv[1], skull.v0 + 134.0 * s))
+    head_roll_max = min(float(sk_cfg.get("head_roll_max_deg", 14.5)), 14.5)
 
     deformers: List[Any] = []
     role_parent: Dict[str, str] = {}
@@ -357,7 +363,7 @@ def _build_deformer_tree(
         role_parent[f"leg_{side}_calf"] = f"RotKnee_{side.upper()}"
         role_parent[f"leg_{side}_shoe"] = f"RotAnkle_{side.upper()}"
 
-    # 3. Upper Torso (Breath + Body X/Y/Z)
+    # 3. Upper Torso (Body X/Z + True 2.5D Perspective Body Pitch Y + Breath)
     deformers.append(
         _make_rot(
             "RotTorso",
@@ -365,21 +371,50 @@ def _build_deformer_tree(
             torso_piv,
             [
                 ("ParamBodyAngleX", [-10.0, 0.0, 10.0]),
-                ("ParamBodyAngleY", [-10.0, 0.0, 10.0]),
                 ("ParamBodyAngleZ", [-10.0, 0.0, 10.0]),
             ],
             lambda c: (
-                7.0 * s * (c[0] / 10.0),
-                -6.0 * s * (c[1] / 10.0),
-                6.5 * (c[2] / 10.0) + 1.4 * (c[0] / 10.0),
+                7.5 * s * (c[0] / 10.0),
+                0.0,
+                6.5 * (c[1] / 10.0) + 1.4 * (c[0] / 10.0),
                 1.0,
             ),
         )
     )
+
+    # True 2.5D perspective lean-in / lean-back for ParamBodyAngleY (pelvis stays pinned; shoulders & head foreshorten/scale!)
+    pitch_box = (0.0, 0.0, cw, min(ch, pelvis[1] + 60.0 * s))
+
+    def _warp_body_pitch(pts: np.ndarray, combo: Tuple[float, ...]) -> np.ndarray:
+        py = combo[0] / 10.0  # +1 = lean forward toward camera, -1 = lean back away
+        if abs(py) < 1e-6:
+            return pts
+        u, v = pts[:, 0], pts[:, 1]
+        # t = 0 at pelvis/waist, smoothly rises to 1.0 across chest/shoulders/head
+        t = smoothstep((pelvis[1] - v) / max(pelvis[1] - skull.v0, 120.0 * s))
+        t_upper = smoothstep((torso_piv[1] - v) / max(torso_piv[1] - skull.v0 + 40.0 * s, 90.0 * s))
+        # Forward lean brings shoulders & head closer (scale up + subtle drop); lean back recedes (scale down + lift)
+        sx = 1.0 + 0.075 * py * t
+        pts[:, 0] = pelvis[0] + (u - pelvis[0]) * sx
+        pts[:, 1] = v + (22.0 * s * py * t) + (10.0 * s * py * t_upper)
+        return pts
+
+    deformers.append(
+        _make_warp(
+            "WarpBodyPitch3D",
+            "RotTorso",
+            pitch_box,
+            4,
+            5,
+            [("ParamBodyAngleY", [-10.0, 0.0, 10.0])],
+            _warp_body_pitch,
+        )
+    )
+
     deformers.append(
         _make_rot(
             "RotTorsoBreath",
-            "RotTorso",
+            "WarpBodyPitch3D",
             torso_piv,
             [("ParamBreath", [0.0, 1.0])],
             lambda c: (0.0, -5.2 * s * c[0], 0.0, 1.0 + 0.006 * c[0]),
@@ -497,55 +532,121 @@ def _build_deformer_tree(
         )
         role_parent["chest_bow"] = "RotChestBow"
 
-    # 6. Arms L/R (+ Raised Right Arm Pose)
+    # 6. Arms L/R (+ Pinned Sleeves + Continuous Kinetic Right Arm Lift)
+    has_arm_raise = any(k.startswith("arm_raise_r") for k in by_role)
     for side, sgn, pname in (("l", -1.0, "ParamArmL"), ("r", 1.0, "ParamArmR")):
         side_w = "left" if side == "l" else "right"
         sh = tuple(float(v) for v in bp.get(f"shoulder_{side_w}", (torso_piv[0] + sgn * 140.0 * s, torso_piv[1] - 210.0 * s)))
         el = tuple(float(v) for v in bp.get(f"elbow_{side_w}", (sh[0] + sgn * 90.0 * s, sh[1] + 240.0 * s)))
         wr = tuple(float(v) for v in bp.get(f"wrist_{side_w}", (el[0] + sgn * 70.0 * s, el[1] + 160.0 * s)))
-        deformers.append(
-            _make_rot(
-                f"RotShoulder_{side.upper()}",
-                "RotTorsoBreath",
-                sh,
-                [(pname, [-1.0, 0.0, 1.0]), ("ParamSleevePhysX", [-1.0, 0.0, 1.0]), ("ParamBreath", [0.0, 1.0])],
-                lambda c, sg=sgn: (0.0, -2.5 * s * c[2], sg * (11.0 * c[0] + 2.8 * c[1] + 1.2 * c[2]), 1.0),
+
+        if side == "r" and has_arm_raise:
+            # Right arm smoothly swings outward & lifts up as ParamArmPose approaches 0.48 before crisp handoff!
+            deformers.append(
+                _make_rot(
+                    "RotShoulder_R",
+                    "RotTorsoBreath",
+                    sh,
+                    [(pname, [-1.0, 0.0, 1.0]), ("ParamArmPose", [0.0, 0.48, 1.0]), ("ParamSleevePhysX", [-1.0, 0.0, 1.0])],
+                    lambda c: (0.0, -4.0 * s * min(1.0, c[1] / 0.48), 10.0 * c[0] - 28.0 * min(1.0, c[1] / 0.48) + 2.2 * c[2], 1.0),
+                )
             )
-        )
-        deformers.append(
-            _make_rot(
-                f"RotElbow_{side.upper()}",
-                f"RotShoulder_{side.upper()}",
-                el,
-                [(pname, [-1.0, 0.0, 1.0])],
-                lambda c, sg=sgn: (0.0, 0.0, sg * 9.0 * c[0], 1.0),
+            deformers.append(
+                _make_rot(
+                    "RotElbow_R",
+                    "RotShoulder_R",
+                    el,
+                    [(pname, [-1.0, 0.0, 1.0]), ("ParamArmPose", [0.0, 0.48, 1.0])],
+                    lambda c: (0.0, 0.0, 8.0 * c[0] - 22.0 * min(1.0, c[1] / 0.48), 1.0),
+                )
             )
-        )
-        deformers.append(
-            _make_rot(
-                f"RotWrist_{side.upper()}",
-                f"RotElbow_{side.upper()}",
-                wr,
-                [(pname, [-1.0, 0.0, 1.0])],
-                lambda c, sg=sgn: (0.0, 0.0, sg * 7.0 * c[0], 1.0),
+            deformers.append(
+                _make_rot(
+                    "RotWrist_R",
+                    "RotElbow_R",
+                    wr,
+                    [(pname, [-1.0, 0.0, 1.0]), ("ParamArmPose", [0.0, 0.48, 1.0])],
+                    lambda c: (0.0, 0.0, 7.0 * c[0] - 14.0 * min(1.0, c[1] / 0.48), 1.0),
+                )
             )
-        )
+        else:
+            deformers.append(
+                _make_rot(
+                    f"RotShoulder_{side.upper()}",
+                    "RotTorsoBreath",
+                    sh,
+                    [(pname, [-1.0, 0.0, 1.0]), ("ParamSleevePhysX", [-1.0, 0.0, 1.0]), ("ParamBreath", [0.0, 1.0])],
+                    lambda c, sg=sgn: (0.0, -2.5 * s * c[2], sg * (11.0 * c[0] + 2.8 * c[1] + 1.2 * c[2]), 1.0),
+                )
+            )
+            deformers.append(
+                _make_rot(
+                    f"RotElbow_{side.upper()}",
+                    f"RotShoulder_{side.upper()}",
+                    el,
+                    [(pname, [-1.0, 0.0, 1.0])],
+                    lambda c, sg=sgn: (0.0, 0.0, sg * 9.0 * c[0], 1.0),
+                )
+            )
+            deformers.append(
+                _make_rot(
+                    f"RotWrist_{side.upper()}",
+                    f"RotElbow_{side.upper()}",
+                    wr,
+                    [(pname, [-1.0, 0.0, 1.0])],
+                    lambda c, sg=sgn: (0.0, 0.0, sg * 7.0 * c[0], 1.0),
+                )
+            )
         role_parent[f"arm_{side}_upper"] = f"RotShoulder_{side.upper()}"
         role_parent[f"arm_{side}_fore"] = f"RotElbow_{side.upper()}"
         role_parent[f"arm_{side}_hand"] = f"RotWrist_{side.upper()}"
 
-    if any(k.startswith("arm_raise_r") for k in by_role):
+        # Torso-seam-pinned sleeve warp: inner armpit edge stays locked to torso while outer cuff swings cleanly with arm!
+        sl_layers = by_role.get(f"sleeve_{side}", [])
+        if sl_layers:
+            sbox = _union_box(sl_layers, pad=10.0)
+            sl_axes = (
+                [(pname, [-1.0, 0.0, 1.0]), ("ParamArmPose", [0.0, 0.48, 1.0]), ("ParamSleevePhysX", [-1.0, 0.0, 1.0])]
+                if (side == "r" and has_arm_raise)
+                else [(pname, [-1.0, 0.0, 1.0]), ("ParamSleevePhysX", [-1.0, 0.0, 1.0])]
+            )
+
+            def _warp_sleeve(pts: np.ndarray, combo: Tuple[float, ...], sg=sgn, sb=sbox, piv=sh, has_ap=(side == "r" and has_arm_raise)) -> np.ndarray:
+                if has_ap:
+                    ang_deg = 10.0 * combo[0] - 28.0 * min(1.0, combo[1] / 0.48) + 2.8 * combo[2]
+                else:
+                    ang_deg = sg * (10.0 * combo[0] + 2.8 * combo[1])
+                if abs(ang_deg) < 1e-5:
+                    return pts
+                # w = 0 at torso-facing armpit & top shoulder cap, w = 1 at outer cuff!
+                u_norm = (pts[:, 0] - sb[0]) / max(sb[2], 1.0)
+                v_norm = (pts[:, 1] - sb[1]) / max(sb[3], 1.0)
+                w_u = smoothstep(((1.0 - u_norm) - 0.24) / 0.60) if sg < 0.0 else smoothstep((u_norm - 0.24) / 0.60)
+                w_outer = w_u * smoothstep((v_norm - 0.12) / 0.35)
+                rad = np.radians(ang_deg * w_outer)
+                cs, sn = np.cos(rad), np.sin(rad)
+                dx = pts[:, 0] - piv[0]
+                dy = pts[:, 1] - piv[1]
+                pts[:, 0] = piv[0] + dx * cs - dy * sn
+                pts[:, 1] = piv[1] + dx * sn + dy * cs
+                return pts
+
+            deformers.append(_make_warp(f"WarpSleevePin_{side.upper()}", "RotTorsoBreath", sbox, 4, 4, sl_axes, _warp_sleeve))
+            role_parent[f"sleeve_{side}"] = f"WarpSleevePin_{side.upper()}"
+
+    if has_arm_raise:
         rj = raised_joints or {}
         r_sh = tuple(float(v) for v in rj.get("shoulder", bp.get("shoulder_right", (780.0, 488.0))))
         r_el = tuple(float(v) for v in rj.get("elbow", (994.0, 552.0)))
         r_wr = tuple(float(v) for v in rj.get("wrist", (934.5, 364.0)))
+        # Starts lowered at ParamArmPose=0.52 and smoothly unfolds upward into full wave at 1.0!
         deformers.append(
             _make_rot(
                 "RotArmRaiseR_Upper",
                 "RotTorsoBreath",
                 r_sh,
-                [("ParamArmR", [-1.0, 0.0, 1.0]), ("ParamBreath", [0.0, 1.0])],
-                lambda c: (0.0, -2.0 * s * c[1], -8.0 * c[0] + 1.5 * c[1], 1.0),
+                [("ParamArmR", [-1.0, 0.0, 1.0]), ("ParamArmPose", [0.0, 0.52, 1.0])],
+                lambda c: (0.0, 0.0, -8.0 * c[0] + 26.0 * max(0.0, (1.0 - c[1]) / 0.48), 1.0),
             )
         )
         deformers.append(
@@ -553,8 +654,8 @@ def _build_deformer_tree(
                 "RotArmRaiseR_Fore",
                 "RotArmRaiseR_Upper",
                 r_el,
-                [("ParamArmR", [-1.0, 0.0, 1.0])],
-                lambda c: (0.0, 0.0, -14.0 * c[0], 1.0),
+                [("ParamArmR", [-1.0, 0.0, 1.0]), ("ParamArmPose", [0.0, 0.52, 1.0])],
+                lambda c: (0.0, 0.0, -14.0 * c[0] + 22.0 * max(0.0, (1.0 - c[1]) / 0.48), 1.0),
             )
         )
         deformers.append(
@@ -570,17 +671,44 @@ def _build_deformer_tree(
         role_parent["arm_raise_r_fore"] = "RotArmRaiseR_Fore"
         role_parent["arm_raise_r_hand"] = "RotArmRaiseR_Hand"
 
-    # 7. Neck (smooth follow between torso and head)
-    deformers.append(
-        _make_rot(
-            "RotNeck",
-            "RotTorsoBreath",
-            head_piv,
-            [("ParamAngleX", [-30.0, 0.0, 30.0]), ("ParamAngleZ", [-30.0, 0.0, 30.0])],
-            lambda c: (2.2 * s * (c[0] / 30.0), 0.0, 0.25 * head_roll_max * (c[1] / 30.0), 1.0),
+    # 7. Neck Flex Warp (base 100% pinned inside collar; top tracks head yaw/pitch/roll seamlessly!)
+    neck_layers = by_role.get("neck", [])
+    if neck_layers:
+        nbox = _union_box(neck_layers, pad=12.0)
+        collar_pin_y = nbox[1] + 0.78 * nbox[3]
+        jaw_top_y = nbox[1] + 0.16 * nbox[3]
+
+        def _warp_neck_flex(pts: np.ndarray, combo: Tuple[float, ...]) -> np.ndarray:
+            az, ax, ay = combo[0] / 30.0, combo[1] / 30.0, combo[2] / 30.0
+            if abs(az) < 1e-6 and abs(ax) < 1e-6 and abs(ay) < 1e-6:
+                return pts
+            # w = 0 inside collar (pinned!), smoothly ramps to 1.0 at jaw/skull junction
+            w = smoothstep((collar_pin_y - pts[:, 1]) / max(collar_pin_y - jaw_top_y, 24.0 * s))
+            ang_rad = np.radians((head_roll_max * az + 1.4 * ax * ay) * (0.85 * w))
+            cs, sn = np.cos(ang_rad), np.sin(ang_rad)
+            dx0 = pts[:, 0] - head_piv[0]
+            dy0 = pts[:, 1] - head_piv[1]
+            rx = head_piv[0] + dx0 * cs - dy0 * sn
+            ry = head_piv[1] + dx0 * sn + dy0 * cs
+            # Also follow horizontal yaw & vertical pitch of skull base smoothly
+            rx += (7.5 * s * ax + 6.0 * s * az) * w
+            ry += (-5.0 * s * ay) * w
+            pts[:, 0] = rx
+            pts[:, 1] = ry
+            return pts
+
+        deformers.append(
+            _make_warp(
+                "WarpNeckFlex",
+                "RotTorsoBreath",
+                nbox,
+                4,
+                5,
+                [("ParamAngleZ", [-30.0, 0.0, 30.0]), ("ParamAngleX", [-30.0, 0.0, 30.0]), ("ParamAngleY", [-30.0, 0.0, 30.0])],
+                _warp_neck_flex,
+            )
         )
-    )
-    role_parent["neck"] = "RotNeck"
+        role_parent["neck"] = "WarpNeckFlex"
 
     # 8. Head Roll + Shared 5x5 VolumetricSkull3D Head Dome
     deformers.append(
@@ -590,9 +718,9 @@ def _build_deformer_tree(
             head_piv,
             [("ParamAngleZ", [-30.0, 0.0, 30.0]), ("ParamAngleX", [-30.0, 0.0, 30.0]), ("ParamAngleY", [-30.0, 0.0, 30.0])],
             lambda c: (
-                2.5 * s * (c[1] / 30.0),
-                -3.0 * s * (c[2] / 30.0),
-                head_roll_max * (c[0] / 30.0) + 1.8 * (c[1] / 30.0) * (c[2] / 30.0),
+                2.0 * s * (c[1] / 30.0),
+                -2.6 * s * (c[2] / 30.0),
+                head_roll_max * (c[0] / 30.0) + 1.4 * (c[1] / 30.0) * (c[2] / 30.0),
                 1.0,
             ),
         )
@@ -702,20 +830,56 @@ def _build_deformer_tree(
         deformers.append(_make_warp("WarpNose3D", "WarpHeadDome", nbox, 3, 3, xy_axes, lambda pts, c: skull.project_nose(pts, nc[0], nc[1], c[0], c[1])))
         role_parent["nose"] = "WarpNose3D"
 
-    # Mouth (3D parallax + open/smile warp)
+    # Mouth (3D parallax + 4x4 Vowel Shapes: Angry Inverted-D / Rounded O-U / Open A / Wide Happy D-Smile!)
     if by_role.get("mouth"):
-        mbox = _union_box(by_role["mouth"], pad=14.0)
+        mbox = _union_box(by_role["mouth"], pad=16.0)
         mc = tuple(float(v) for v in sk_cfg.get("mouth_center", (mbox[0] + 0.5 * mbox[2], mbox[1] + 0.5 * mbox[3])))
         deformers.append(_make_warp("WarpMouth3D", "WarpHeadDome", mbox, 4, 4, xy_axes, lambda pts, c: skull.project_mouth(pts, mc[0], mc[1], c[0], c[1])))
 
         def _warp_mouth_expr(pts: np.ndarray, combo: Tuple[float, ...]) -> np.ndarray:
             form, open_y = combo
-            rx = (pts[:, 0] - mc[0]) / max(mbox[2] * 0.5, 8.0)
-            ry = (pts[:, 1] - mc[1]) / max(mbox[3] * 0.5, 6.0)
-            # Smile lifts corners, widens slightly; frown drops corners
-            corner = np.clip(rx * rx, 0.0, 1.4)
-            pts[:, 0] = mc[0] + (pts[:, 0] - mc[0]) * (1.0 + 0.14 * form - 0.10 * open_y * (1.0 - 0.5 * max(0.0, form)))
-            pts[:, 1] += (-5.5 * s * form * corner) + (11.0 * s * open_y * np.clip(ry + 0.35, -0.3, 1.3))
+            rx = (pts[:, 0] - mc[0]) / max(mbox[2] * 0.45, 8.0)
+            ry = (pts[:, 1] - mc[1]) / max(mbox[3] * 0.45, 6.0)
+            corner = np.clip(rx * rx, 0.0, 1.5)
+            center = np.exp(-1.6 * rx * rx)
+            is_upper = smoothstep((-ry + 0.4) / 0.8)
+            is_lower = 1.0 - is_upper
+
+            # Distinct anime vowel widths:
+            # form = +1.0 (Happy D/E grin): wide 1.42x | form = +0.35 (A): 1.10x
+            # form = -0.35 (Rounded O/U): narrow 0.58x | form = -1.0 (Angry/Pout inverted-D): 0.88x
+            if form >= 0.35:
+                u_f = (form - 0.35) / 0.65
+                sx = (1.08 + 0.34 * u_f) * (1.0 + 0.08 * open_y)
+                sy = 1.0 + 0.22 * open_y
+                dy_corner = (-8.5 * s) * (0.45 + 0.55 * u_f) * (1.0 - 0.25 * open_y)
+                dy_center_top = (+1.5 * s) * u_f * open_y
+                dy_lower = (+15.0 * s) * open_y * (0.85 + 0.20 * u_f)
+            elif form >= -0.35:
+                # Smoothly morph from rounded O/U (-0.35) to natural A (+0.35)
+                u_f = (form + 0.35) / 0.70
+                sx = (0.58 + 0.50 * u_f) * (1.0 - 0.14 * open_y * (1.0 - u_f))
+                sy = 1.0 + (0.34 - 0.12 * u_f) * open_y
+                dy_corner = (-3.5 * s) * (u_f - 0.35)
+                dy_center_top = (-3.0 * s) * (1.0 - u_f) * open_y
+                dy_lower = (+15.5 * s) * open_y
+            else:
+                # Angry / Pout / Worried inverted-D (-1.0)
+                u_f = (-0.35 - form) / 0.65
+                sx = 0.58 + 0.34 * u_f
+                sy = 1.0 + 0.24 * open_y
+                dy_corner = (+9.5 * s) * u_f
+                dy_center_top = (-6.5 * s) * u_f * (0.45 + 0.55 * open_y)
+                dy_lower = (+11.0 * s) * open_y * (1.0 - 0.25 * u_f)
+
+            pts[:, 0] = mc[0] + (pts[:, 0] - mc[0]) * sx
+            pts[:, 1] = (
+                mc[1]
+                + (pts[:, 1] - mc[1]) * sy
+                + dy_corner * corner
+                + dy_center_top * center * is_upper
+                + dy_lower * is_lower
+            )
             return pts
 
         deformers.append(
@@ -725,7 +889,7 @@ def _build_deformer_tree(
                 mbox,
                 4,
                 4,
-                [("ParamMouthForm", [-1.0, 0.0, 1.0]), ("ParamMouthOpenY", [0.0, 0.5, 1.0])],
+                [("ParamMouthForm", [-1.0, -0.35, 0.35, 1.0]), ("ParamMouthOpenY", [0.0, 0.35, 0.70, 1.0])],
                 _warp_mouth_expr,
             )
         )
@@ -859,16 +1023,17 @@ def _apply_mesh_bindings(
         return 1.0 if abs(val - float(target_idx)) < 0.48 else 0.0
 
     # 1. Wardrobe outfit visibility switching (strict crisp 0.45/0.55 transitions)
+    ap_snap_keys = [0.0, 0.47, 0.53, 1.0]
     for k_str, o_info in outfits.items():
         if lid in o_info.get("meshes", []) and has_outfits:
             oi = int(k_str)
-            # Special case: SchoolUniform right arm pieces also fade when ArmPose raises
+            # Special case: SchoolUniform right arm pieces also snap-swap cleanly when ArmPose crosses 0.5
             if lid in ("Mesh_sleeve_screen_right",):
-                mesh.axes = [("ParamOutfit", step_keys), ("ParamArmPose", [0.0, 0.35, 0.65, 1.0])]
+                mesh.axes = [("ParamOutfit", step_keys), ("ParamArmPose", ap_snap_keys)]
                 mesh.keyforms = [
-                    {"opacity": round(_outfit_vis(oi, ov) * (1.0 - smoothstep((ap - 0.35) / 0.30)), 4)}
+                    {"opacity": round(_outfit_vis(oi, ov) * (1.0 if ap < 0.5 else 0.0), 4)}
                     for ov in step_keys
-                    for ap in (0.0, 0.35, 0.65, 1.0)
+                    for ap in ap_snap_keys
                 ]
             else:
                 mesh.axes = [("ParamOutfit", step_keys)]
@@ -876,39 +1041,39 @@ def _apply_mesh_bindings(
             mesh.opacity_default = 1.0 if oi == 0 else 0.0
             return
 
-    # 2. Raised Right Arm + Standard Right Arm crossfade with config-driven `blocks_arm_pose` guard!
+    # 2. Raised Right Arm + Standard Right Arm crisp snap swap (zero double-arm ghosting!) + blocks_arm_pose guard
     if lid in ("Mesh_upperarm_screen_right", "Mesh_forearm_screen_right", "Mesh_hand_screen_right", "SleeveShadow_R", "Mesh_sleeve_screen_right"):
         if "ArmRaiseR_Upperarm" in present_ids:
             if has_outfits and blocking_outfit_idxs:
-                mesh.axes = [("ParamOutfit", step_keys), ("ParamArmPose", [0.0, 0.35, 0.65, 1.0])]
+                mesh.axes = [("ParamOutfit", step_keys), ("ParamArmPose", ap_snap_keys)]
                 kfs = []
                 for ov in step_keys:
                     o_idx = int(round(ov))
                     blocked = o_idx in blocking_outfit_idxs
                     base_vis = 1.0 if (lid != "Mesh_sleeve_screen_right" or o_idx == 0) else 0.0
-                    for ap in (0.0, 0.35, 0.65, 1.0):
-                        fade = 1.0 if blocked else (1.0 - float(smoothstep((ap - 0.35) / 0.30)))
+                    for ap in ap_snap_keys:
+                        fade = 1.0 if blocked else (1.0 if ap < 0.5 else 0.0)
                         kfs.append({"opacity": round(base_vis * fade, 4)})
                 mesh.keyforms = kfs
             else:
-                mesh.axes = [("ParamArmPose", [0.0, 0.35, 0.65, 1.0])]
-                mesh.keyforms = [{"opacity": round(1.0 - float(smoothstep((ap - 0.35) / 0.30)), 4)} for ap in (0.0, 0.35, 0.65, 1.0)]
+                mesh.axes = [("ParamArmPose", ap_snap_keys)]
+                mesh.keyforms = [{"opacity": 1.0 if ap < 0.5 else 0.0} for ap in ap_snap_keys]
             return
 
     if lid.startswith("ArmRaiseR_"):
         mesh.opacity_default = 0.0
         if has_outfits and blocking_outfit_idxs:
-            mesh.axes = [("ParamOutfit", step_keys), ("ParamArmPose", [0.0, 0.35, 0.65, 1.0])]
+            mesh.axes = [("ParamOutfit", step_keys), ("ParamArmPose", ap_snap_keys)]
             kfs = []
             for ov in step_keys:
                 blocked = int(round(ov)) in blocking_outfit_idxs
-                for ap in (0.0, 0.35, 0.65, 1.0):
-                    vis = 0.0 if blocked else float(smoothstep((ap - 0.35) / 0.30))
+                for ap in ap_snap_keys:
+                    vis = 0.0 if blocked else (0.0 if ap < 0.5 else 1.0)
                     kfs.append({"opacity": round(vis, 4)})
             mesh.keyforms = kfs
         else:
-            mesh.axes = [("ParamArmPose", [0.0, 0.35, 0.65, 1.0])]
-            mesh.keyforms = [{"opacity": round(float(smoothstep((ap - 0.35) / 0.30)), 4)} for ap in (0.0, 0.35, 0.65, 1.0)]
+            mesh.axes = [("ParamArmPose", ap_snap_keys)]
+            mesh.keyforms = [{"opacity": 0.0 if ap < 0.5 else 1.0} for ap in ap_snap_keys]
         return
 
     # 3. Accessories
@@ -1015,9 +1180,9 @@ def _apply_mesh_bindings(
         mesh.keyforms = kfs
         return
 
-    # 8. Mouth closed line vs cavity/tongue/teeth
+    # 8. Mouth closed line vs cavity/tongue/teeth (distinct vowel visibility & lip shaping!)
     if lid == "mouth_closed_line":
-        mesh.axes = [("ParamMouthOpenY", [0.0, 0.14, 0.30, 1.0])]
+        mesh.axes = [("ParamMouthOpenY", [0.0, 0.14, 0.28, 1.0])]
         mesh.keyforms = [
             {"opacity": 1.0},
             {"opacity": 0.45},
@@ -1029,14 +1194,26 @@ def _apply_mesh_bindings(
         mesh.opacity_default = 0.0 if lid != "mouth_lower_lip_visible" else 1.0
         base_p = mesh.positions_local.astype(np.float64)
         mc_y = float(cfg.get("skull", {}).get("mouth_center", [0.0, float(np.mean(base_p[:, 1]))])[1])
-        mesh.axes = [("ParamMouthOpenY", [0.0, 0.15, 0.50, 1.0])]
+        mesh.axes = [("ParamMouthForm", [-1.0, -0.35, 0.35, 1.0]), ("ParamMouthOpenY", [0.0, 0.15, 0.50, 1.0])]
         kfs = []
-        for oy in (0.0, 0.15, 0.50, 1.0):
-            pts = base_p.copy()
-            sy = 0.18 + 0.82 * oy
-            pts[:, 1] = mc_y + (pts[:, 1] - mc_y) * sy
-            vis = 1.0 if lid == "mouth_lower_lip_visible" else (0.0 if oy < 0.08 else min(1.0, oy / 0.18))
-            kfs.append({"opacity": round(vis, 4), "positions": [round(float(v), 3) for v in pts.ravel()]})
+        for mf in (-1.0, -0.35, 0.35, 1.0):
+            for oy in (0.0, 0.15, 0.50, 1.0):
+                pts = base_p.copy()
+                sy = 0.16 + 0.84 * oy
+                pts[:, 1] = mc_y + (pts[:, 1] - mc_y) * sy
+                if lid == "mouth_lower_lip_visible":
+                    vis = 1.0
+                elif lid == "mouth_upper_teeth_simple":
+                    # Prominent on happy grin/A/angry, subtly tucked on rounded O/U!
+                    o_tuck = 0.35 if abs(mf + 0.35) < 0.2 else 1.0
+                    vis = 0.0 if oy < 0.10 else min(1.0, oy / 0.22) * o_tuck
+                elif lid == "mouth_lower_teeth_simple":
+                    vis = 0.0 if oy < 0.25 else min(1.0, (oy - 0.20) / 0.35) * (0.9 if mf > 0.2 else 0.45)
+                elif lid == "mouth_tongue":
+                    vis = 0.0 if oy < 0.18 else min(1.0, (oy - 0.12) / 0.28)
+                else:
+                    vis = 0.0 if oy < 0.08 else min(1.0, oy / 0.18)
+                kfs.append({"opacity": round(vis, 4), "positions": [round(float(v), 3) for v in pts.ravel()]})
         mesh.keyforms = kfs
         return
 
@@ -1394,13 +1571,13 @@ def build_motions() -> Dict[str, dict]:
         },
     )
 
-    # 4. Greeting Wave
+    # 4. Greeting Wave (continuous kinetic lift -> crisp snap handoff -> smooth wave -> lower!)
     motions["Greet_Wave"] = sample_motion_curves(
         3.2,
         fps,
         {
-            "ParamArmPose": [(0.0, 0.0), (0.45, 1.0), (2.5, 1.0), (3.2, 0.0)],
-            "ParamArmR": [(0.0, 0.0), (0.7, 0.85), (1.1, -0.85), (1.5, 0.85), (1.9, -0.85), (2.3, 0.6), (3.2, 0.0)],
+            "ParamArmPose": [(0.0, 0.0), (0.36, 0.46), (0.42, 0.54), (0.68, 1.0), (2.45, 1.0), (2.75, 0.54), (2.82, 0.46), (3.2, 0.0)],
+            "ParamArmR": [(0.0, 0.0), (0.75, 0.85), (1.15, -0.85), (1.55, 0.85), (1.95, -0.85), (2.35, 0.6), (3.2, 0.0)],
             "ParamAngleZ": [(0.0, 0.0), (0.6, 12.0), (2.2, 10.0), (3.2, 0.0)],
             "ParamMouthForm": [(0.0, 0.0), (0.4, 0.9), (2.6, 0.8), (3.2, 0.0)],
             "ParamMouthOpenY": [(0.0, 0.0), (0.6, 0.45), (1.2, 0.15), (1.8, 0.50), (2.4, 0.10), (3.2, 0.0)],
@@ -1704,6 +1881,40 @@ def compile_puppet(
                 "expression_count": len(expressions),
                 "motion_count": len(motions),
                 "wardrobe": cfg.get("wardrobe", {}),
+                "expression_labels_cn": {
+                    "Neutral": "恢复默认",
+                    "GentleSmile": "温柔微笑",
+                    "BigHappySmile": "开心大笑",
+                    "ShyBlush": "害羞脸红",
+                    "WinkLeft": "左眼眨眼",
+                    "WinkRight": "右眼眨眼",
+                    "Surprised": "惊讶惊喜",
+                    "Pout": "嘟嘴傲娇",
+                    "Worried": "担忧委屈",
+                    "Angry": "生气皱眉",
+                    "Sleepy": "犯困半眯",
+                    "EyesClosedCalm": "闭眼冥想",
+                    "Smug": "得意坏笑",
+                    "Curious": "好奇挑眉",
+                    "ArmRaiseWave": "举手打招呼",
+                },
+                "motion_labels_cn": {
+                    "Idle_BreathBlink": "自然呼吸眨眼 (面捕兼容)",
+                    "Idle_GentleBreeze": "轻风微摆待机",
+                    "HeadBody_FullTurnShowcase": "3D转头全景展示",
+                    "Greet_Wave": "抬手挥手打招呼",
+                    "Nod_Agree": "点头赞同",
+                    "Shake_No": "摇头拒绝",
+                    "HeadTilt_Cute": "卖萌歪头",
+                    "Laugh_Bounce": "开心轻跳大笑",
+                    "Physics_JellySwirl": "发丝+果冻物理测试",
+                    "Shy_LookAway": "害羞移开视线",
+                    "Surprised_Jump": "吓一跳惊喜",
+                    "Talk_Natural": "自然说话口型",
+                    "LookAround": "四处张望",
+                    "Wink_Charm": "魅力抛媚眼",
+                    "Sigh_Relax": "轻松叹气放松",
+                },
             },
         )
         model.save_json(staging / "puppet.json")
