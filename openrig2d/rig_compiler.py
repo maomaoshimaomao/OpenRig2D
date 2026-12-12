@@ -641,61 +641,75 @@ def _build_deformer_tree(
         r_sh = tuple(float(v) for v in rj.get("shoulder", bp.get("shoulder_right", (780.0, 488.0))))
         r_el = tuple(float(v) for v in rj.get("elbow", (994.0, 552.0)))
         r_wr = tuple(float(v) for v in rj.get("wrist", (934.5, 364.0)))
-        # Shoulder lifts the entire raised arm (sleeve + upperarm + forearm + hand) as ONE connected unit!
+        # Unified continuous skinning warp for the ENTIRE raised arm (sleeve + upperarm + forearm + hand):
+        # Torso shoulder seam stays 100% pinned (w_sh=0 -> ZERO wedge tear at the shoulder!),
+        # sleeve + bicep bend smoothly together (ZERO cuff separation!), and forearm bends cleanly above the elbow!
+        raise_all_layers = (
+            by_role.get("arm_raise_r_upper", [])
+            + by_role.get("arm_raise_r_fore", [])
+            + by_role.get("arm_raise_r_hand", [])
+        )
+        ra_box = _union_box(raise_all_layers, pad=24.0)
+        seam_x = ra_box[0] + 0.14 * ra_box[2]
+
+        def _warp_raise_unified(pts: np.ndarray, combo: Tuple[float, ...]) -> np.ndarray:
+            arm_r, ap = combo
+            lift_rem = max(0.0, (1.0 - ap) / 0.48)
+            sh_ang = -4.5 * arm_r + 14.0 * lift_rem
+            el_ang = -14.0 * arm_r + 8.0 * lift_rem
+            out = pts.copy()
+
+            # 1. Shoulder-pinned continuous rotation (0% at torso seam -> 100% past upperarm!)
+            if abs(sh_ang) > 1e-5:
+                w_sh = smoothstep((out[:, 0] - seam_x) / max(r_el[0] - seam_x, 80.0 * s))
+                rad = np.radians(sh_ang * w_sh)
+                cs, sn = np.cos(rad), np.sin(rad)
+                dx = out[:, 0] - r_sh[0]
+                dy = out[:, 1] - r_sh[1]
+                out[:, 0] = r_sh[0] + dx * cs - dy * sn
+                out[:, 1] = r_sh[1] + dx * sn + dy * cs
+
+            # 2. Elbow-pinned continuous forearm bend (0% at bicep/elbow -> 100% up the vertical forearm & hand!)
+            if abs(el_ang) > 1e-5:
+                # Track displaced elbow pivot cleanly
+                el_pt = np.array([[r_el[0], r_el[1]]], dtype=np.float64)
+                if abs(sh_ang) > 1e-5:
+                    r0 = math.radians(sh_ang)
+                    ex, ey = r_el[0] - r_sh[0], r_el[1] - r_sh[1]
+                    el_cur = (r_sh[0] + ex * math.cos(r0) - ey * math.sin(r0), r_sh[1] + ex * math.sin(r0) + ey * math.cos(r0))
+                else:
+                    el_cur = r_el
+                w_el = smoothstep((el_cur[1] - out[:, 1]) / max(r_el[1] - r_wr[1], 70.0 * s)) * smoothstep((out[:, 0] - (r_sh[0] + 45.0 * s)) / (80.0 * s))
+                rad2 = np.radians(el_ang * w_el)
+                cs2, sn2 = np.cos(rad2), np.sin(rad2)
+                dx2 = out[:, 0] - el_cur[0]
+                dy2 = out[:, 1] - el_cur[1]
+                out[:, 0] = el_cur[0] + dx2 * cs2 - dy2 * sn2
+                out[:, 1] = el_cur[1] + dx2 * sn2 + dy2 * cs2
+            return out
+
         deformers.append(
-            _make_rot(
-                "RotArmRaiseR_Upper",
+            _make_warp(
+                "WarpArmRaiseR_Unified",
                 "RotTorsoBreath",
-                r_sh,
+                ra_box,
+                6,
+                6,
                 [("ParamArmR", [-1.0, 0.0, 1.0]), ("ParamArmPose", [0.0, 0.52, 1.0])],
-                lambda c: (0.0, 0.0, -5.0 * c[0] + 18.0 * max(0.0, (1.0 - c[1]) / 0.48), 1.0),
+                _warp_raise_unified,
             )
         )
-        # Elbow-pinned forearm bend: keeps bicep/upperarm 100% locked inside the sleeve while bending ONLY the vertical forearm above the elbow!
-        rf_layers = by_role.get("arm_raise_r_fore", [])
-        if rf_layers:
-            rf_box = _union_box(rf_layers, pad=16.0)
-
-            def _warp_raise_fore(pts: np.ndarray, combo: Tuple[float, ...], el=r_el) -> np.ndarray:
-                ang_deg = -14.0 * combo[0] + 10.0 * max(0.0, (1.0 - combo[1]) / 0.48)
-                if abs(ang_deg) < 1e-5:
-                    return pts
-                # w = 0 at & below elbow (bicep stays 100% locked to sleeve/upperarm!), ramps smoothly to 1.0 up the forearm!
-                w = smoothstep((el[1] - pts[:, 1]) / max(el[1] - r_wr[1], 60.0 * s))
-                rad = np.radians(ang_deg * w)
-                cs, sn = np.cos(rad), np.sin(rad)
-                dx = pts[:, 0] - el[0]
-                dy = pts[:, 1] - el[1]
-                pts[:, 0] = el[0] + dx * cs - dy * sn
-                pts[:, 1] = el[1] + dx * sn + dy * cs
-                return pts
-
-            deformers.append(
-                _make_warp(
-                    "WarpArmRaiseR_Fore",
-                    "RotArmRaiseR_Upper",
-                    rf_box,
-                    4,
-                    5,
-                    [("ParamArmR", [-1.0, 0.0, 1.0]), ("ParamArmPose", [0.0, 0.52, 1.0])],
-                    _warp_raise_fore,
-                )
-            )
-            role_parent["arm_raise_r_fore"] = "WarpArmRaiseR_Fore"
-            hand_parent = "WarpArmRaiseR_Fore"
-        else:
-            hand_parent = "RotArmRaiseR_Upper"
-
         deformers.append(
             _make_rot(
                 "RotArmRaiseR_Hand",
-                hand_parent,
+                "WarpArmRaiseR_Unified",
                 r_wr,
                 [("ParamArmR", [-1.0, 0.0, 1.0])],
-                lambda c: (0.0, 0.0, -12.0 * c[0], 1.0),
+                lambda c: (0.0, 0.0, -11.0 * c[0], 1.0),
             )
         )
-        role_parent["arm_raise_r_upper"] = "RotArmRaiseR_Upper"
+        role_parent["arm_raise_r_upper"] = "WarpArmRaiseR_Unified"
+        role_parent["arm_raise_r_fore"] = "WarpArmRaiseR_Unified"
         role_parent["arm_raise_r_hand"] = "RotArmRaiseR_Hand"
 
     # 7. Rigid Anatomical Cylindrical Neck (NO rubbery neck distortion!) + Sliding Under-Jaw Cast Shadow
