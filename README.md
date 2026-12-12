@@ -63,7 +63,7 @@ Layered RGBA PNGs + manifest.json + character_rig_config.json
 ## 🚀 Quickstart (Runs in < 2 Seconds!) / 快速上手
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/OpenRig2D.git
+git clone https://github.com/wuyinxslzzsl/OpenRig2D.git
 cd OpenRig2D
 pip install -r requirements.txt
 
