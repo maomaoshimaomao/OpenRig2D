@@ -23,6 +23,7 @@ from .inochi_exporter import export_inochi2d
 from .rig_compiler import compile_puppet
 from .runtime_eval import render_diagnostic_sheet, render_showcase_video
 from .synthetic_sample import generate_synthetic_demo
+from .transition_builder import export_transition_keyframes, import_transition_video, synthesize_preview_transition
 
 
 def _serve_web_player(model_dir: Path, port: int, open_browser: bool):
@@ -100,6 +101,36 @@ def main(argv: list[str] | None = None) -> int:
     p_srv.add_argument("--port", type=int, default=8765)
     p_srv.add_argument("--no-open", action="store_true", help="Do not auto-open browser")
 
+    p_ekf = sub.add_parser("export-keyframes", help="Export pixel-aligned Start/End PNGs for AI video transition tools (Veo/Flow/Pollo/Kling).")
+    p_ekf.add_argument("--model", type=Path, required=True, help="Compiled .op2d directory")
+    p_ekf.add_argument("--out", type=Path, required=True, help="Output folder for frame_start.png & frame_end.png")
+    p_ekf.add_argument("--param", required=True, help="Target parameter ID (e.g. ParamArmPose or ParamOutfit)")
+    p_ekf.add_argument("--from-val", type=float, default=0.0)
+    p_ekf.add_argument("--to-val", type=float, default=1.0)
+    p_ekf.add_argument("--bg", choices=["green", "white", "dark"], default="green")
+    p_ekf.add_argument("--width", type=int, default=768)
+    p_ekf.add_argument("--height", type=int, default=1228)
+
+    p_itr = sub.add_parser("import-transition", help="Import an AI Start-End video into .op2d as a transparent WebP Sprite Sheet.")
+    p_itr.add_argument("--model", type=Path, required=True, help="Compiled .op2d directory")
+    p_itr.add_argument("--video", type=Path, required=True, help="Input MP4/MOV/WebM transition video")
+    p_itr.add_argument("--name", required=True, help="Transition clip ID (e.g. ArmRaiseR)")
+    p_itr.add_argument("--param", required=True, help="Target parameter ID")
+    p_itr.add_argument("--from-val", type=float, default=0.0)
+    p_itr.add_argument("--to-val", type=float, default=1.0)
+    p_itr.add_argument("--bg", choices=["green", "white", "dark"], default="green")
+    p_itr.add_argument("--max-frames", type=int, default=24)
+    p_itr.add_argument("--duration", type=float, default=0.72)
+
+    p_str = sub.add_parser("synth-transition", help="Synthesize an offline zero-API transparent WebP transition preview clip.")
+    p_str.add_argument("--model", type=Path, required=True, help="Compiled .op2d directory")
+    p_str.add_argument("--name", required=True, help="Transition clip ID")
+    p_str.add_argument("--param", required=True, help="Target parameter ID")
+    p_str.add_argument("--from-val", type=float, default=0.0)
+    p_str.add_argument("--to-val", type=float, default=1.0)
+    p_str.add_argument("--frames", type=int, default=18)
+    p_str.add_argument("--duration", type=float, default=0.55)
+
     args = parser.parse_args(argv)
 
     if args.cmd == "demo":
@@ -148,6 +179,31 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "serve":
         _serve_web_player(args.model, args.port, open_browser=not args.no_open)
+        return 0
+
+    if args.cmd == "export-keyframes":
+        res = export_transition_keyframes(
+            args.model, args.out, param_id=args.param, from_val=args.from_val, to_val=args.to_val,
+            width=args.width, height=args.height, bg_mode=args.bg,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.cmd == "import-transition":
+        res = import_transition_video(
+            args.model, args.video, name=args.name, param_id=args.param,
+            from_val=args.from_val, to_val=args.to_val, bg_mode=args.bg,
+            max_frames=args.max_frames, duration=args.duration,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.cmd == "synth-transition":
+        res = synthesize_preview_transition(
+            args.model, name=args.name, param_id=args.param,
+            from_val=args.from_val, to_val=args.to_val, frames=args.frames, duration=args.duration,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
 
     return 1

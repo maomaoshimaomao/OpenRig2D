@@ -17,6 +17,7 @@
   - **2D 骨骼线性混合蒙皮（LBS）**：手臂关节 C² 平滑弯曲（零纸片台阶、肩腋锁死不裂、手掌 1:1 刚性零拉伸）。
   - **5×5（25 态）体积头骨 + 刚性圆柱颈部**：中间转角圆润自然、脖子不拉变形，配合 5 层发壳物理、双丘软体胸部果冻与防抖归一化阻尼摆。
   - **内置空间 3×3 自动去白边 + 透明色外扩**：深色与透明直播背景下边缘干净无白雾毛边。
+  - **混合 AI 首尾帧过渡（Hybrid Transition Clips）**：大姿态/跨透视切换（如垂手 ↔ 举手、换装）支持导入 Pollo / Veo / Kling 等 AI 首尾帧视频，自动去背打包为单张轻量 WebP 精灵图，在 WebGL2 中正/倒播无缝衔接实时面捕。
 
 ---
 
@@ -43,6 +44,10 @@ python -m openrig2d.cli build --layers 你的分层目录 --config configs/human
 python -m openrig2d.cli export-inx   --model builds/my_char --out outputs/my_char.inx
 python -m openrig2d.cli diagnose     --model builds/my_char --out outputs/diagnostic.png
 python -m openrig2d.cli render-video --model builds/my_char --out outputs/showcase_1080p60.mp4
+
+# 混合 AI 首尾帧过渡动画（先导出像素对齐的绿幕首尾帧 -> 丢进 Veo/Pollo/Kling 生成视频 -> 一键抠像导入 WebP 精灵图）
+python -m openrig2d.cli export-keyframes  --model builds/my_char --param ParamArmPose --from-val 0 --to-val 1 --out outputs/kfs
+python -m openrig2d.cli import-transition --model builds/my_char --video outputs/ai_clip.mp4 --name ArmRaiseR --param ParamArmPose --from-val 0 --to-val 1
 ```
 
 ### OBS / B站直播姬透明直播接入
@@ -100,6 +105,7 @@ python tests/test_openrig2d.py
 | `test_p0_2_atomic_zero_clobber_and_p0_3_alpha_fingerprint` | 失败构建原子回滚零破坏；纯换色自动复用网格，Alpha 轮廓改动自动升级全量重建 |
 | `test_anti_jitter_physics_and_webcam_safe_idle` | 校验所有物理链输入权重和 `≤ 100%`、加速度上限与默认待机不抢占摄像头面捕参数 |
 | `test_skeletal_skinning_lbs` | 校验 2D 骨骼蒙皮（`SkinDeformer`）顶点权重归一化（和 = `1.0`）与有限值平滑变形 |
+| `test_hybrid_transition_pipeline` | 校验首尾帧绿幕导出、AI 视频抠像去溢色导入 WebP 精灵图及离线状态机过渡注册 |
 | `test_clean_room_repo_hygiene` | 全仓库自动化扫描，确保零闭源第三方标识、零私人路径与零越权资产 |
 
 ---

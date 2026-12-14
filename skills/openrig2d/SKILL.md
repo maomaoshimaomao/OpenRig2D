@@ -37,6 +37,11 @@ python -m openrig2d.cli render-video \
   --model builds/<角色名> \
   --out outputs/showcase_1080p60.mp4 \
   --gif outputs/preview.gif
+
+# 7. 混合 AI 首尾帧过渡（导出绿幕首尾帧 -> AI 视频导入抠像打包为 WebP 精灵图；或离线预览合成）
+python -m openrig2d.cli export-keyframes  --model builds/<角色名> --param ParamArmPose --from-val 0 --to-val 1 --out outputs/kfs
+python -m openrig2d.cli import-transition --model builds/<角色名> --video <ai_clip.mp4> --name ArmRaiseR --param ParamArmPose --from-val 0 --to-val 1
+python -m openrig2d.cli synth-transition  --model builds/<角色名> --name ArmRaiseR --param ParamArmPose --from-val 0 --to-val 1
 ```
 
 ## 输入目录契约

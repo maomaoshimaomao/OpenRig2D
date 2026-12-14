@@ -29,6 +29,7 @@ from openrig2d.layer_qa import run_qa
 from openrig2d.rig_compiler import compile_puppet
 from openrig2d.runtime_eval import PuppetRenderer, PuppetRuntime, render_diagnostic_sheet
 from openrig2d.synthetic_sample import generate_synthetic_demo
+from openrig2d.transition_builder import export_transition_keyframes, import_transition_video, synthesize_preview_transition
 
 
 def test_end_to_end_synthetic_and_inochi2d():
@@ -238,12 +239,58 @@ def test_skeletal_skinning_lbs():
         print("[PASS] test_skeletal_skinning_lbs")
 
 
+def test_hybrid_transition_pipeline():
+    """Verify Hybrid Start-End Transition Clips: keyframe export, chroma-key video import, and offline synth."""
+    import cv2
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        layers_dir, cfg_path = generate_synthetic_demo(root / "src")
+        model_dir = root / "model"
+        compile_puppet(layers_dir, model_dir, config_path=cfg_path, atlas_size=1024)
+
+        # 1. Export chroma-green Start & End keyframes
+        kf_meta = export_transition_keyframes(
+            model_dir, root / "kfs", param_id="ParamAngleZ", from_val=0.0, to_val=20.0, width=256, height=384, bg_mode="green"
+        )
+        assert Path(kf_meta["frame_start"]).is_file() and Path(kf_meta["frame_end"]).is_file()
+
+        # 2. Build a synthetic 10-frame green-screen MP4 and import via chroma-key + despill -> WebP sprite sheet
+        mp4 = root / "clip.mp4"
+        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+        vw = cv2.VideoWriter(str(mp4), fourcc, 15.0, (256, 384))
+        img_a = np.asarray(Image.open(kf_meta["frame_start"]).convert("RGB"))
+        img_b = np.asarray(Image.open(kf_meta["frame_end"]).convert("RGB"))
+        for i in range(10):
+            t = i / 9.0
+            fr = np.clip(img_a * (1.0 - t) + img_b * t, 0, 255).astype(np.uint8)
+            vw.write(cv2.cvtColor(fr, cv2.COLOR_RGB2BGR))
+        vw.release()
+
+        imp = import_transition_video(
+            model_dir, mp4, name="TiltDemo", param_id="ParamAngleZ", from_val=0.0, to_val=20.0, bg_mode="green", max_frames=10, max_frame_h=256
+        )
+        sheet_p = model_dir / imp["entry"]["atlas"]
+        assert sheet_p.is_file() and sheet_p.stat().st_size > 1000
+        # Verify alpha channel has both transparent background (0) and opaque character (255)!
+        s_rgba = np.asarray(Image.open(sheet_p).convert("RGBA"))
+        assert int((s_rgba[:, :, 3] == 0).sum()) > 1000 and int((s_rgba[:, :, 3] > 230).sum()) > 1000
+
+        # 3. Verify offline zero-API preview transition synth
+        syn = synthesize_preview_transition(model_dir, name="PosePreview", param_id="ParamArmPose", from_val=0.0, to_val=1.0, frames=8, frame_h=256)
+        assert (model_dir / syn["entry"]["atlas"]).is_file()
+        pdata = json.loads((model_dir / "puppet.json").read_text(encoding="utf-8"))
+        assert "TiltDemo" in pdata["transitions"] and "PosePreview" in pdata["transitions"]
+        print("[PASS] test_hybrid_transition_pipeline")
+
+
 def main() -> int:
     test_end_to_end_synthetic_and_inochi2d()
     test_p0_1_strict_qa_gate()
     test_p0_2_atomic_zero_clobber_and_p0_3_alpha_fingerprint()
     test_anti_jitter_physics_and_webcam_safe_idle()
     test_skeletal_skinning_lbs()
+    test_hybrid_transition_pipeline()
     test_clean_room_repo_hygiene()
     print("\nALL OPENRIG2D TESTS PASSED!")
     return 0

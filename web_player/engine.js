@@ -170,6 +170,12 @@ export class OpenRig2DPlayer {
     this.motionLoop = true;
     this.manualParams = new Set(); // tracks sliders actively touched by the user
 
+    // Hybrid Start-End Frame Transition Clips (GPU WebP Sprite Sheets)
+    this.transitionClips = new Map(); // name -> { ...meta, tex: WebGLTexture }
+    this.activeTransition = null;     // { clip, reverse, elapsed, duration, targetParam, targetVal }
+    this._quadInterleaved = new Float32Array(16);
+    this._quadIndices = new Uint32Array([0, 1, 2, 0, 2, 3]);
+
     this.camera = { panX: 0, panY: 0, zoom: 1.0 };
     this._maskIds = new Set();
   }
@@ -270,6 +276,36 @@ export class OpenRig2DPlayer {
     this.activeExpressions.clear();
     this.activeMotion = data.motions?.Idle_BreathBlink ? 'Idle_BreathBlink' : null;
     this.motionTime = 0;
+
+    // Preload any registered Hybrid Start-End Transition WebP Sprite Sheets onto GPU
+    for (const tc of this.transitionClips.values()) {
+      if (tc.tex) gl.deleteTexture(tc.tex);
+    }
+    this.transitionClips.clear();
+    this.activeTransition = null;
+    for (const [tname, tmeta] of Object.entries(data.transitions || {})) {
+      try {
+        const tUrl = baseDir + tmeta.atlas;
+        const tImg = await new Promise((resolve, reject) => {
+          const el = new Image();
+          el.crossOrigin = 'anonymous';
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error(`Failed to load transition sheet: ${tUrl}`));
+          el.src = tUrl;
+        });
+        const tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tImg);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        this.transitionClips.set(tname, { ...tmeta, tex });
+      } catch (e) {
+        console.warn('[OpenRig2D] Transition sheet skipped:', tname, e);
+      }
+    }
     return data;
   }
 
@@ -279,6 +315,49 @@ export class OpenRig2DPlayer {
     this.baseParams[pid] = clamped;
     this.params[pid] = clamped;
     if (manual) this.manualParams.add(pid);
+  }
+
+  /**
+   * Hybrid State-Machine Transition: if a registered WebP Start-End Transition Clip matches
+   * `(pid, curVal -> targetVal)` forward or reverse, plays the smooth GPU sprite-sheet transition
+   * and seamlessly hands control back to 60fps real-time rigging!
+   */
+  transitionParam(pid, targetVal, { manual = true } = {}) {
+    const curVal = this.baseParams[pid] ?? this.paramSpecs.get(pid)?.default ?? 0;
+    // Skip ArmPose transition if current outfit blocks arm pose
+    if (pid === 'ParamArmPose') {
+      const outfits = this.model?.metadata?.wardrobe?.outfits || {};
+      const curOutfit = String(Math.round(this.baseParams.ParamOutfit ?? 0));
+      if (outfits[curOutfit]?.blocks_arm_pose) {
+        this.setParam(pid, targetVal, { manual });
+        return false;
+      }
+    }
+    let matched = null;
+    let reverse = false;
+    for (const clip of this.transitionClips.values()) {
+      if (clip.param !== pid) continue;
+      if (Math.abs(clip.from - curVal) < 0.05 && Math.abs(clip.to - targetVal) < 0.05) {
+        matched = clip; reverse = false; break;
+      }
+      if (Math.abs(clip.to - curVal) < 0.05 && Math.abs(clip.from - targetVal) < 0.05) {
+        matched = clip; reverse = true; break;
+      }
+    }
+    if (!matched) {
+      this.setParam(pid, targetVal, { manual });
+      return false;
+    }
+    this.activeTransition = {
+      clip: matched,
+      reverse,
+      elapsed: 0,
+      duration: Math.max(matched.duration || 0.55, 0.1),
+      targetParam: pid,
+      targetVal,
+      manual,
+    };
+    return true;
   }
 
   resetAllParams() {
@@ -318,6 +397,16 @@ export class OpenRig2DPlayer {
   step(dt, trackerOverrides = null) {
     if (!this.model) return;
     dt = Math.min(Math.max(dt, 1 / 240), 1 / 20);
+
+    // 0. Advance active Hybrid Transition Clip (A <-> B) if playing
+    if (this.activeTransition) {
+      const tr = this.activeTransition;
+      tr.elapsed += dt;
+      if (tr.elapsed >= tr.duration) {
+        this.setParam(tr.targetParam, tr.targetVal, { manual: tr.manual });
+        this.activeTransition = null;
+      }
+    }
 
     // 1. Copy user slider baseParams (keep physics outputs untouched before solver)
     for (const [pid, spec] of this.paramSpecs) {
@@ -636,6 +725,43 @@ export class OpenRig2DPlayer {
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.enable(gl.BLEND);
     gl.disable(gl.DEPTH_TEST);
+
+    // Hybrid Transition Clip mode: render exact WebP Sprite Sheet frame inside the same WebGL2 viewport & OBS alpha!
+    if (this.activeTransition) {
+      const tr = this.activeTransition;
+      const c = tr.clip;
+      const u = Math.max(0, Math.min(1, tr.elapsed / tr.duration));
+      const fFloat = tr.reverse ? (1 - u) * (c.frames - 1) : u * (c.frames - 1);
+      const fi = Math.max(0, Math.min(c.frames - 1, Math.round(fFloat)));
+      const col = fi % c.cols;
+      const row = Math.floor(fi / c.cols);
+      const du = 1.0 / c.cols, dv = 1.0 / c.rows;
+      const u0 = col * du, v0 = row * dv, u1 = u0 + du, v1 = v0 + dv;
+      const [rx, ry, rw, rh] = c.canvas_rect || [0, 0, cw, ch];
+
+      const q = this._quadInterleaved;
+      q[0] = rx;      q[1] = ry;      q[2] = u0; q[3] = v0;
+      q[4] = rx + rw; q[5] = ry;      q[6] = u1; q[7] = v0;
+      q[8] = rx + rw; q[9] = ry + rh; q[10] = u1; q[11] = v1;
+      q[12] = rx;     q[13] = ry + rh; q[14] = u0; q[15] = v1;
+
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, c.tex);
+      gl.bindVertexArray(this.vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
+      gl.bufferData(gl.ARRAY_BUFFER, q, gl.STREAM_DRAW);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.ibo);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, this._quadIndices, gl.STREAM_DRAW);
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.useProgram(this.progBase);
+      gl.uniform4fv(gl.getUniformLocation(this.progBase, 'u_view'), view);
+      gl.uniform1i(gl.getUniformLocation(this.progBase, 'u_tex'), 0);
+      gl.uniform1f(gl.getUniformLocation(this.progBase, 'u_opacity'), 1.0);
+      gl.uniform1i(gl.getUniformLocation(this.progBase, 'u_mode'), 0);
+      gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_INT, 0);
+      gl.bindVertexArray(null);
+      return;
+    }
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.atlasTex);

@@ -169,7 +169,7 @@
           btn.onclick = () => {
             [...grid.children].forEach((b) => b.classList.remove('active'));
             btn.classList.add('active');
-            player.setParam('ParamOutfit', Number(k));
+            player.transitionParam('ParamOutfit', Number(k), { manual: true });
             syncSliders();
           };
           grid.appendChild(btn);
@@ -208,7 +208,7 @@
         btn.onclick = () => {
           raised = !raised;
           btn.classList.toggle('active', raised);
-          player.setParam('ParamArmPose', raised ? 1.0 : 0.0, { manual: true });
+          player.transitionParam('ParamArmPose', raised ? 1.0 : 0.0, { manual: true });
         };
         pgrid.appendChild(btn);
       }
