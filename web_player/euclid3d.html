@@ -233,32 +233,32 @@
     });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.06;
+    renderer.toneMapping = THREE.NoToneMapping;
+    renderer.toneMappingExposure = 1.0;
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(28, 1, 0.05, 30);
-    camera.position.set(0.0, 1.24, 0.72);
+    camera.position.set(0.0, 1.34, 0.68);
 
     const controls = new OrbitControls(camera, glCanvas);
-    controls.target.set(0.0, 1.22, 0.0);
+    controls.target.set(0.0, 1.32, 0.0);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
-    controls.minDistance = 0.30;
-    controls.maxDistance = 4.0;
+    controls.minDistance = 0.28;
+    controls.maxDistance = 4.2;
     controls.update();
 
-    // Soft anime studio lighting: frontal-balanced key light to avoid harsh nose/chin shadows
-    const hemi = new THREE.HemisphereLight(0xfff7f4, 0x7b88a8, 1.85);
+    // Gentle pastel anime studio lighting (rich creamy anime colors, zero grey PBR shadows)
+    const hemi = new THREE.HemisphereLight(0xfff9f6, 0x9aa6c4, 0.54);
     scene.add(hemi);
-    const keyLight = new THREE.DirectionalLight(0xfffaf6, 0.92);
-    keyLight.position.set(0.55, 1.38, 2.8);
+    const keyLight = new THREE.DirectionalLight(0xfffaf6, 0.40);
+    keyLight.position.set(0.65, 1.65, 2.6);
     scene.add(keyLight);
-    const rimLight = new THREE.DirectionalLight(0xa5d8ff, 0.65);
-    rimLight.position.set(-1.5, 1.75, -1.8);
+    const rimLight = new THREE.DirectionalLight(0xbbe0ff, 0.26);
+    rimLight.position.set(-1.5, 1.85, -1.8);
     scene.add(rimLight);
-    const fillLight = new THREE.DirectionalLight(0xffedf2, 0.58);
-    fillLight.position.set(-1.1, 1.15, 2.2);
+    const fillLight = new THREE.DirectionalLight(0xfff0f5, 0.22);
+    fillLight.position.set(-1.1, 1.25, 2.0);
     scene.add(fillLight);
 
     // Subtle ground shadow disc (hidden in OBS mode)
@@ -293,12 +293,12 @@
     // 3. Projection Uniforms & Euclid View-Angle Distortion Shader
     // ------------------------------------------------------------------
     const projState = {
-      scale: 0.94,
+      scale: 1.0,
       offsetX: 0.0,
-      offsetY: -0.024,
-      cylWrap: 0.36,
-      distortComp: 0.58,
-      selfLit: 0.42,
+      offsetY: 0.0,
+      cylWrap: 0.32,
+      distortComp: 0.48,
+      selfLit: 0.68,
     };
 
     const projUniforms = {
@@ -316,8 +316,25 @@
       uSelfLit: { value: projState.selfLit },
     };
 
+    function patchBodyAnimeCel(mat) {
+      mat.roughness = 0.96;
+      mat.metalness = 0.0;
+      mat.onBeforeCompile = (shader) => {
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', `#include <common>\nvec3 gAnimeBodyLin;`)
+          .replace('#include <map_fragment>', `#include <map_fragment>\ngAnimeBodyLin = diffuseColor.rgb;`)
+          .replace(
+            '#include <emissivemap_fragment>',
+            `#include <emissivemap_fragment>
+            // Flat-cel anime luminance floor: keeps pastel Tripo colors rich with subtle 3D shading
+            totalEmissiveRadiance += gAnimeBodyLin * 0.58;`
+          );
+      };
+      mat.needsUpdate = true;
+    }
+
     function patchFaceMaterial(mat) {
-      mat.roughness = 0.88;
+      mat.roughness = 0.96;
       mat.metalness = 0.0;
       mat.onBeforeCompile = (shader) => {
         Object.assign(shader.uniforms, projUniforms);
@@ -353,25 +370,23 @@
             gEuclidFaceAlpha = 0.0;
             gSkinBaseLin = diffuseColor.rgb;
             {
-              // Front-face hemisphere gate (prevents bleeding onto back of skull or neck)
               float frontMask = smoothstep(0.028, 0.056, vBindPos.z);
               if (frontMask > 0.001) {
                 vec3 pRel = vBindPos - vec3(uEyeCenter.x, uEyeCenter.y, 0.0);
                 float zSafe = max(vBindPos.z, 0.002);
                 float theta = atan(pRel.x, zSafe);
                 float rEff = max(uEyeFrontZ, 0.06);
-                // Hybrid planar + cylindrical cheek wrap so outer eye corners never squash
                 float xSurf = mix(pRel.x, rEff * theta, uCylWrap);
 
-                // Camera-angle distortion correction (Euclid / LEGO-style view compensation)
+                // Camera-angle distortion correction (Euclid view compensation)
                 float yaw = clamp(atan(uViewDirHead.x, max(uViewDirHead.z, 0.05)), -1.05, 1.05);
                 float pitch = clamp(asin(clamp(uViewDirHead.y, -0.82, 0.82)), -0.75, 0.75);
                 float zDelta = vBindPos.z - uEyeFrontZ;
-                float noseParallax = zDelta * sin(yaw) * uDistortComp * 0.34;
+                float noseParallax = zDelta * sin(yaw) * uDistortComp * 0.28;
                 float farSide = clamp(-sign(yaw) * xSurf / max(uEyeDist, 0.02), 0.0, 1.4);
-                float farComp = -sign(yaw) * abs(sin(yaw)) * uDistortComp * 0.0075 * farSide;
+                float farComp = -sign(yaw) * abs(sin(yaw)) * uDistortComp * 0.006 * farSide;
                 float xCorr = xSurf + noseParallax + farComp;
-                float yCorr = pRel.y + zDelta * sin(pitch) * uDistortComp * 0.24;
+                float yCorr = pRel.y + zDelta * sin(pitch) * uDistortComp * 0.20;
 
                 vec2 faceUV = vec2(
                   uEyeUV.x + xCorr * uScaleUV.x + uOffsetUV.x,
@@ -385,7 +400,6 @@
                 if (edgeMask > 0.001) {
                   vec4 fs = texture2D(uFaceTex, clamp(faceUV, 0.001, 0.999));
                   float rawA = clamp(fs.a, 0.0, 1.0);
-                  // Un-premultiply straight color before sRGB->linear decode => ZERO dark fringe on lashes!
                   vec3 fSrgb = rawA > 0.004 ? clamp(fs.rgb / rawA, 0.0, 1.0) : vec3(0.0);
                   vec3 fLin = pow(fSrgb, vec3(2.2));
                   float fa = rawA * frontMask * edgeMask * uFaceOpacity;
@@ -399,8 +413,8 @@
           .replace(
             '#include <emissivemap_fragment>',
             `#include <emissivemap_fragment>
-            // Anime cel-soft face luminance floor: eliminates harsh 3D grey shadows under nose & chin
-            totalEmissiveRadiance += gSkinBaseLin * (1.0 - gEuclidFaceAlpha) * 0.34;
+            // Pure luminous anime cel face skin + vibrant 2D eyes (zero grey clay shadows!)
+            totalEmissiveRadiance += gSkinBaseLin * (1.0 - gEuclidFaceAlpha) * 0.64;
             totalEmissiveRadiance += gEuclidFaceLin * gEuclidFaceAlpha * uSelfLit;`
           );
       };
@@ -432,16 +446,32 @@
     let baseScaleUV = new THREE.Vector2(4.25, 4.90);
 
     const _qTmp = new THREE.Quaternion();
+    const _qParent = new THREE.Quaternion();
+    const _qParentInv = new THREE.Quaternion();
     const _eTmp = new THREE.Euler(0, 0, 0, 'YXZ');
     const _mInv = new THREE.Matrix4();
     const _vCamLocal = new THREE.Vector3();
-    const _vHeadCenter = new THREE.Vector3(0, 0.10, 0);
+    const _vHeadCenter = new THREE.Vector3(0, 0.12, 0);
 
-    function setBoneDelta(name, rxDeg, ryDeg, rzDeg, preMultiply = false) {
-      const k = normBoneKey(name);
-      const b = bones.get(k);
-      const rq = restQuats.get(k);
-      if (!b || !rq) return;
+    function findBone(...aliases) {
+      for (const a of aliases) {
+        const k = normBoneKey(a);
+        if (bones.has(k)) return { bone: bones.get(k), rest: restQuats.get(k) };
+      }
+      return null;
+    }
+
+    function setBoneWorldDelta(aliases, rxDeg, ryDeg, rzDeg) {
+      const hit = findBone(...aliases);
+      if (!hit) return;
+      const { bone, rest } = hit;
+      if (bone.parent) {
+        bone.parent.updateMatrixWorld(true);
+        bone.parent.getWorldQuaternion(_qParent);
+      } else {
+        _qParent.identity();
+      }
+      _qParentInv.copy(_qParent).invert();
       _eTmp.set(
         THREE.MathUtils.degToRad(rxDeg),
         THREE.MathUtils.degToRad(ryDeg),
@@ -449,15 +479,18 @@
         'YXZ'
       );
       _qTmp.setFromEuler(_eTmp);
-      if (preMultiply) {
-        b.quaternion.copy(_qTmp).multiply(rq);
-      } else {
-        b.quaternion.copy(rq).multiply(_qTmp);
-      }
+      // World-space rotation: qLocal = qParent^-1 * qWorld * qParent * qRest
+      bone.quaternion.copy(_qParentInv).multiply(_qTmp).multiply(_qParent).multiply(rest);
+      bone.updateMatrixWorld(true);
     }
 
     function apply3DBones(timeSec, trackData) {
       if (!modelRoot) return;
+      for (const [k, b] of bones) {
+        const rq = restQuats.get(k);
+        if (rq) b.quaternion.copy(rq);
+      }
+      modelRoot.updateMatrixWorld(true);
 
       let hYaw = bonePose.headYaw;
       let hPitch = bonePose.headPitch;
@@ -474,36 +507,37 @@
         hRoll += -(trackData.ParamAngleZ ?? 0) * 0.90;
         bYaw += (trackData.ParamBodyAngleX ?? 0) * 0.95;
       } else if (modeTurn3d) {
-        hYaw += Math.sin(timeSec * 1.1) * 34;
-        hPitch += Math.sin(timeSec * 0.7) * 12;
-        hRoll += Math.sin(timeSec * 0.55) * 8;
-        bYaw += Math.sin(timeSec * 1.1 - 0.35) * 12;
+        hYaw += Math.sin(timeSec * 1.1) * 32;
+        hPitch += Math.sin(timeSec * 0.7) * 10;
+        hRoll += Math.sin(timeSec * 0.55) * 7;
+        bYaw += Math.sin(timeSec * 1.1 - 0.35) * 10;
       } else if (modeIdle3d) {
-        hYaw += Math.sin(timeSec * 0.65) * 3.5;
-        hPitch += Math.sin(timeSec * 1.15) * 1.8;
-        hRoll += Math.sin(timeSec * 0.45) * 2.0;
-        bPitch += Math.sin(timeSec * 1.45) * 1.2;
-        bRoll += Math.sin(timeSec * 0.52) * 0.9;
+        hYaw += Math.sin(timeSec * 0.65) * 3.0;
+        hPitch += Math.sin(timeSec * 1.15) * 1.5;
+        hRoll += Math.sin(timeSec * 0.45) * 1.8;
+        bPitch += Math.sin(timeSec * 1.45) * 1.0;
+        bRoll += Math.sin(timeSec * 0.52) * 0.8;
       }
 
       if (modeWave3d) {
         armR = Math.max(armR, 1.0);
-        wave = Math.sin(timeSec * 5.2);
+        wave = Math.sin(timeSec * 5.0);
       }
 
-      setBoneDelta('Torso', bPitch, bYaw, bRoll, false);
-      setBoneDelta('Head', hPitch, hYaw, hRoll, false);
+      setBoneWorldDelta(['Spine02', 'Spine01', 'Torso', 'Spine'], bPitch, bYaw, bRoll);
+      setBoneWorldDelta(['NeckTwist01', 'Neck'], hPitch * 0.25, hYaw * 0.25, hRoll * 0.20);
+      setBoneWorldDelta(['Head'], hPitch * 0.75, hYaw * 0.75, hRoll * 0.80);
 
-      // Right arm raise + wave (UpperArm.R sits on -X; negative Torso-Z lifts arm outward & upward!)
+      // Right arm (-X side): cute natural bent-elbow greeting wave (respects auto-rig shoulder envelope!)
       const lift = armR;
-      const idleSwing = modeIdle3d ? Math.sin(timeSec * 1.45) * 2.0 : 0;
-      setBoneDelta('UpperArm.R', lift * 22 + idleSwing, -lift * 12, -lift * 122 - wave * lift * 10, true);
-      setBoneDelta('Forearm.R', lift * 12, 0, lift * 38 + wave * lift * 22, false);
-      setBoneDelta('Hand.R', 0, 0, wave * lift * 14, false);
+      const idleSwing = modeIdle3d ? Math.sin(timeSec * 1.45) * 1.6 : 0;
+      setBoneWorldDelta(['R_Upperarm', 'UpperArm.R', 'RightArm'], -lift * 24 + idleSwing, lift * 8, -lift * 34 + (1 - lift) * 14);
+      setBoneWorldDelta(['R_Forearm', 'Forearm.R', 'RightForeArm'], -lift * 48, lift * 12, -lift * 72 + wave * lift * 16);
+      setBoneWorldDelta(['R_Hand', 'Hand.R', 'RightHand'], -lift * 12, 0, wave * lift * 12);
 
-      // Left arm gentle counter-balance
-      setBoneDelta('UpperArm.L', -idleSwing, 0, 4 + lift * 6, true);
-      setBoneDelta('Forearm.L', 4, 0, -4, false);
+      // Left arm (+X side): relaxed natural pose
+      setBoneWorldDelta(['L_Upperarm', 'UpperArm.L', 'LeftArm'], -idleSwing, 0, -14);
+      setBoneWorldDelta(['L_Forearm', 'Forearm.L', 'LeftForeArm'], -6, 0, -4);
     }
 
     // ------------------------------------------------------------------
@@ -541,6 +575,16 @@
         // Update head-local reference center for view-direction calculation
         const hb = glbMeta.head_bone_pos || [0, 1.14, 0];
         _vHeadCenter.set(eyeCenter3[0] - hb[0], eyeCenter3[1] - hb[1], eyeCenter3[2] - hb[2]);
+
+        // Auto-adapt camera presets to this character's exact eye height!
+        const ey = eyeCenter3[1];
+        CAM_PRESETS.front   = { pos: [0.00, ey, 0.68], target: [0.00, ey - 0.02, 0.00] };
+        CAM_PRESETS.left34  = { pos: [-0.38, ey + 0.01, 0.55], target: [0.00, ey - 0.02, 0.00] };
+        CAM_PRESETS.right34 = { pos: [0.38, ey + 0.01, 0.55], target: [0.00, ey - 0.02, 0.00] };
+        CAM_PRESETS.full    = { pos: [0.00, ey * 0.58, ey * 2.55], target: [0.00, ey * 0.54, 0.00] };
+        CAM_PRESETS.back    = { pos: [0.00, ey, -0.82], target: [0.00, ey - 0.03, 0.00] };
+        CAM_PRESETS.high    = { pos: [0.00, ey + 0.36, 0.62], target: [0.00, ey - 0.02, 0.00] };
+        applyCameraPreset('front');
       }
     }
 
@@ -641,7 +685,7 @@
       offsetX: addSlider(projBox, '水平微调', -0.10, 0.10, 0.005, projState.offsetX, (v) => { projState.offsetX = v; updateProjectionUniforms(); }),
       cylWrap: addSlider(projBox, '曲面包覆度', 0.0, 1.0, 0.02, projState.cylWrap, (v) => { projState.cylWrap = v; updateProjectionUniforms(); }),
       distortComp: addSlider(projBox, '视角畸变校正', 0.0, 1.2, 0.02, projState.distortComp, (v) => { projState.distortComp = v; updateProjectionUniforms(); }),
-      selfLit: addSlider(projBox, '2D赛璐璐自亮', 0.0, 0.6, 0.02, projState.selfLit, (v) => { projState.selfLit = v; updateProjectionUniforms(); }),
+      selfLit: addSlider(projBox, '2D赛璐璐自亮', 0.0, 1.0, 0.02, projState.selfLit, (v) => { projState.selfLit = v; updateProjectionUniforms(); }),
     };
 
     const btnIdle3d = document.getElementById('btnIdle3d');
@@ -772,14 +816,16 @@
               if (!m) continue;
               const mLow = (m.name || '').toLowerCase();
               const isFace =
-                nameLow.includes('face.continuous') ||
-                nameLow.includes(faceMeshHint) ||
+                mLow.includes('face_projection') ||
                 mLow.includes(faceMatHint) ||
+                nameLow.includes('face.continuous') ||
                 mLow.includes('face_skin') ||
                 mLow.includes('skin_face');
               if (isFace) {
                 patchFaceMaterial(m);
                 patchedCount++;
+              } else {
+                patchBodyAnimeCel(m);
               }
             }
           }
