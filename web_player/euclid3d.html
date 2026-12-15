@@ -178,8 +178,13 @@
         <div class="row" id="exprGrid"></div>
       </div>
 
+      <div class="sec" id="glbAnimSec" style="display:none">
+        <h3>🎬 3D 内置骨骼动画（GLB 动作库）</h3>
+        <div class="row" id="glbAnimGrid"></div>
+      </div>
+
       <div class="sec">
-        <h3>🦴 3D 骨骼动作与身体控制</h3>
+        <h3>🦴 3D 手动骨骼与姿态控制</h3>
         <div class="row" style="margin-bottom:8px">
           <button id="btnIdle3d" class="active">3D 呼吸待机</button>
           <button id="btnWave3d">3D 抬手挥手</button>
@@ -314,6 +319,7 @@
       uViewDirHead: { value: new THREE.Vector3(0, 0, 1) },
       uFaceOpacity: { value: 1.0 },
       uSelfLit: { value: projState.selfLit },
+      uAxisXFront: { value: 0.0 },
     };
 
     function patchBodyAnimeCel(mat) {
@@ -359,6 +365,7 @@
             uniform vec3 uViewDirHead;
             uniform float uFaceOpacity;
             uniform float uSelfLit;
+            uniform float uAxisXFront;
             vec3 gEuclidFaceLin;
             float gEuclidFaceAlpha;
             vec3 gSkinBaseLin;`
@@ -370,21 +377,25 @@
             gEuclidFaceAlpha = 0.0;
             gSkinBaseLin = diffuseColor.rgb;
             {
-              float frontMask = smoothstep(0.028, 0.056, vBindPos.z);
+              // Normalize bind-pose coords to +X=viewerRight, +Y=up, +Z=front
+              vec3 bPos = uAxisXFront > 0.5 ? vec3(-vBindPos.z, vBindPos.y, vBindPos.x) : vBindPos;
+              float zGateLo = uEyeFrontZ * 0.35;
+              float zGateHi = uEyeFrontZ * 0.65;
+              float frontMask = smoothstep(zGateLo, zGateHi, bPos.z);
               if (frontMask > 0.001) {
-                vec3 pRel = vBindPos - vec3(uEyeCenter.x, uEyeCenter.y, 0.0);
-                float zSafe = max(vBindPos.z, 0.002);
+                vec3 pRel = bPos - vec3(uEyeCenter.x, uEyeCenter.y, 0.0);
+                float zSafe = max(bPos.z, 0.002);
                 float theta = atan(pRel.x, zSafe);
-                float rEff = max(uEyeFrontZ, 0.06);
+                float rEff = max(uEyeFrontZ, 0.045);
                 float xSurf = mix(pRel.x, rEff * theta, uCylWrap);
 
                 // Camera-angle distortion correction (Euclid view compensation)
                 float yaw = clamp(atan(uViewDirHead.x, max(uViewDirHead.z, 0.05)), -1.05, 1.05);
                 float pitch = clamp(asin(clamp(uViewDirHead.y, -0.82, 0.82)), -0.75, 0.75);
-                float zDelta = vBindPos.z - uEyeFrontZ;
+                float zDelta = bPos.z - uEyeFrontZ;
                 float noseParallax = zDelta * sin(yaw) * uDistortComp * 0.28;
                 float farSide = clamp(-sign(yaw) * xSurf / max(uEyeDist, 0.02), 0.0, 1.4);
-                float farComp = -sign(yaw) * abs(sin(yaw)) * uDistortComp * 0.006 * farSide;
+                float farComp = -sign(yaw) * abs(sin(yaw)) * uDistortComp * 0.005 * farSide;
                 float xCorr = xSurf + noseParallax + farComp;
                 float yCorr = pRel.y + zDelta * sin(pitch) * uDistortComp * 0.20;
 
@@ -443,6 +454,10 @@
     let headBone = null;
     let modelRoot = null;
     let glbMeta = null;
+    let mixer = null;
+    let glbClips = new Map();
+    let activeClipAction = null;
+    let activeClipName = null;
     let baseScaleUV = new THREE.Vector2(4.25, 4.90);
 
     const _qTmp = new THREE.Quaternion();
@@ -565,6 +580,14 @@
         projUniforms.uEyeDist.value = eyeDist3;
         projUniforms.uEyeFrontZ.value = lm.eye_front_z || 0.0798;
         projUniforms.uEyeUV.value.set(eyeU, eyeVTex);
+        projUniforms.uAxisXFront.value = (glbMeta.face_forward_axis || '+z').toLowerCase() === '+x' ? 1.0 : 0.0;
+
+        if (glbMeta.default_proj) {
+          Object.assign(projState, glbMeta.default_proj);
+          for (const [k, v] of Object.entries(glbMeta.default_proj)) {
+            if (projCtrls[k]) projCtrls[k].set(v);
+          }
+        }
 
         // Compute cylindrical-matched scale X & exact eye-to-mouth scale Y
         const sx = eyeDistUV / eyeDist3;
@@ -576,14 +599,15 @@
         const hb = glbMeta.head_bone_pos || [0, 1.14, 0];
         _vHeadCenter.set(eyeCenter3[0] - hb[0], eyeCenter3[1] - hb[1], eyeCenter3[2] - hb[2]);
 
-        // Auto-adapt camera presets to this character's exact eye height!
-        const ey = eyeCenter3[1];
-        CAM_PRESETS.front   = { pos: [0.00, ey, 0.68], target: [0.00, ey - 0.02, 0.00] };
-        CAM_PRESETS.left34  = { pos: [-0.38, ey + 0.01, 0.55], target: [0.00, ey - 0.02, 0.00] };
-        CAM_PRESETS.right34 = { pos: [0.38, ey + 0.01, 0.55], target: [0.00, ey - 0.02, 0.00] };
-        CAM_PRESETS.full    = { pos: [0.00, ey * 0.58, ey * 2.55], target: [0.00, ey * 0.54, 0.00] };
-        CAM_PRESETS.back    = { pos: [0.00, ey, -0.82], target: [0.00, ey - 0.03, 0.00] };
-        CAM_PRESETS.high    = { pos: [0.00, ey + 0.36, 0.62], target: [0.00, ey - 0.02, 0.00] };
+        // Auto-adapt camera presets to this character's scaled world eye height!
+        const mScale = glbMeta.model_scale || 1.0;
+        const ey = eyeCenter3[1] * mScale;
+        CAM_PRESETS.front   = { pos: [0.00, ey, 0.64], target: [0.00, ey - 0.02, 0.00] };
+        CAM_PRESETS.left34  = { pos: [-0.36, ey + 0.01, 0.52], target: [0.00, ey - 0.02, 0.00] };
+        CAM_PRESETS.right34 = { pos: [0.36, ey + 0.01, 0.52], target: [0.00, ey - 0.02, 0.00] };
+        CAM_PRESETS.full    = { pos: [0.00, ey * 0.58, ey * 2.45], target: [0.00, ey * 0.54, 0.00] };
+        CAM_PRESETS.back    = { pos: [0.00, ey, -0.78], target: [0.00, ey - 0.03, 0.00] };
+        CAM_PRESETS.high    = { pos: [0.00, ey + 0.34, 0.58], target: [0.00, ey - 0.02, 0.00] };
         applyCameraPreset('front');
       }
     }
@@ -796,11 +820,77 @@
         const loader = new GLTFLoader();
         const gltf = await loader.loadAsync(glbUrl);
         modelRoot = gltf.scene;
+        if (glbMeta?.model_rotate_y_deg) {
+          modelRoot.rotation.y = THREE.MathUtils.degToRad(glbMeta.model_rotate_y_deg);
+        }
+        if (glbMeta?.model_scale) {
+          modelRoot.scale.setScalar(glbMeta.model_scale);
+        }
         scene.add(modelRoot);
+
+        // Setup built-in GLB AnimationMixer clips (e.g. Tripo idle / bow / agree / fold_arms / kick)
+        const ANIM_LABELS_CN = {
+          idle: '自然待机',
+          agree: '点头赞同',
+          bow: '礼貌鞠躬',
+          fold_arms: '双手抱胸',
+          front_kick_01: '元气踢腿',
+          defeat_03: '委屈低落',
+        };
+        function playGlbClip(clipName) {
+          if (!mixer) return;
+          if (!clipName) {
+            if (activeClipAction) activeClipAction.fadeOut(0.2);
+            activeClipAction = null;
+            activeClipName = null;
+          } else {
+            const clip = glbClips.get(clipName);
+            if (!clip) return;
+            const nextAct = mixer.clipAction(clip);
+            nextAct.reset().setLoop(THREE.LoopRepeat, Infinity).fadeIn(0.22).play();
+            if (activeClipAction && activeClipAction !== nextAct) {
+              activeClipAction.fadeOut(0.22);
+            }
+            activeClipAction = nextAct;
+            activeClipName = clipName;
+          }
+          document.querySelectorAll('#glbAnimGrid button').forEach((b) => {
+            b.classList.toggle('active', (b.dataset.clip || '') === (activeClipName || ''));
+          });
+        }
+        window.__playGlbClip = playGlbClip;
+
+        if (gltf.animations && gltf.animations.length > 0) {
+          mixer = new THREE.AnimationMixer(modelRoot);
+          const animSec = document.getElementById('glbAnimSec');
+          const animGrid = document.getElementById('glbAnimGrid');
+          animSec.style.display = 'block';
+          const btnManual = document.createElement('button');
+          btnManual.textContent = '手动调骨';
+          btnManual.dataset.clip = '';
+          btnManual.addEventListener('click', () => playGlbClip(null));
+          animGrid.appendChild(btnManual);
+
+          for (const clip of gltf.animations) {
+            glbClips.set(clip.name, clip);
+            const btn = document.createElement('button');
+            btn.textContent = ANIM_LABELS_CN[clip.name] || clip.name;
+            btn.dataset.clip = clip.name;
+            btn.addEventListener('click', () => playGlbClip(clip.name));
+            animGrid.appendChild(btn);
+          }
+          // Auto-play idle clip if available
+          if (glbClips.has('idle')) {
+            playGlbClip('idle');
+          } else {
+            playGlbClip(gltf.animations[0].name);
+          }
+        }
 
         let patchedCount = 0;
         const faceMeshHint = (glbMeta?.face_mesh_name || 'face.continuous').toLowerCase();
         const faceMatHint = (glbMeta?.face_material_name || 'face.portrait').toLowerCase();
+        const faceNodeHint = (glbMeta?.face_node_name || '').toLowerCase();
 
         modelRoot.traverse((obj) => {
           if (obj.isBone) {
@@ -816,11 +906,11 @@
               if (!m) continue;
               const mLow = (m.name || '').toLowerCase();
               const isFace =
+                (faceMatHint && (mLow === faceMatHint || mLow.includes(faceMatHint))) ||
+                (faceNodeHint && (nameLow === faceNodeHint || nameLow.startsWith(faceNodeHint + '_'))) ||
+                (faceMeshHint && nameLow.includes(faceMeshHint)) ||
                 mLow.includes('face_projection') ||
-                mLow.includes(faceMatHint) ||
-                nameLow.includes('face.continuous') ||
-                mLow.includes('face_skin') ||
-                mLow.includes('skin_face');
+                nameLow.includes('face.continuous');
               if (isFace) {
                 patchFaceMaterial(m);
                 patchedCount++;
@@ -885,14 +975,22 @@
         faceTex.needsUpdate = true;
       }
 
-      // Step 3D skeleton & update head-local camera view vector for Euclid distortion correction
-      apply3DBones(now / 1000, track);
+      // Step 3D skeleton (built-in GLB clip OR manual/webcam bones) & update head-local camera view vector
+      if (mixer && activeClipAction && !track) {
+        mixer.update(dt);
+      } else {
+        apply3DBones(now / 1000, track);
+      }
       if (modelRoot) {
         modelRoot.updateMatrixWorld(true);
         if (headBone) {
           _mInv.copy(headBone.matrixWorld).invert();
           _vCamLocal.copy(camera.position).applyMatrix4(_mInv).sub(_vHeadCenter).normalize();
-          projUniforms.uViewDirHead.value.copy(_vCamLocal);
+          if (projUniforms.uAxisXFront.value > 0.5) {
+            projUniforms.uViewDirHead.value.set(-_vCamLocal.z, _vCamLocal.y, _vCamLocal.x);
+          } else {
+            projUniforms.uViewDirHead.value.copy(_vCamLocal);
+          }
         }
       }
 
@@ -904,7 +1002,9 @@
     window.__euclid3d = {
       isReady: () => loadedOk,
       setCameraPreset: (k) => applyCameraPreset(k),
+      playClip: (name) => { if (window.__playGlbClip) window.__playGlbClip(name); },
       setPose: (patch) => {
+        if (window.__playGlbClip) window.__playGlbClip(null);
         modeIdle3d = false;
         modeWave3d = false;
         modeTurn3d = false;
