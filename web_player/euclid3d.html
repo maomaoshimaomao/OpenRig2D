@@ -281,8 +281,8 @@
       fixedSize: [1024, 1024],
     });
     const faceTex = new THREE.CanvasTexture(faceCanvas);
-    faceTex.colorSpace = THREE.NoColorSpace; // we un-premultiply & decode sRGB explicitly in shader (zero dark halo!)
-    faceTex.premultiplyAlpha = true;
+    faceTex.colorSpace = THREE.NoColorSpace; // engine.js WebGL2 canvas already outputs premultiplied RGB; un-premultiply once in shader!
+    faceTex.premultiplyAlpha = false;
     faceTex.minFilter = THREE.LinearFilter;
     faceTex.magFilter = THREE.LinearFilter;
     faceTex.wrapS = THREE.ClampToEdgeWrapping;
@@ -832,6 +832,11 @@
         });
 
         calibrateProjection();
+        // Gentle default rosy cheek glow on clean porcelain face-only projection
+        if (faceSliderCtrls.ParamCheek) {
+          face2d.setParam('ParamCheek', 0.42, { manual: true });
+          faceSliderCtrls.ParamCheek.set(0.42);
+        }
         loadedOk = true;
         statusEl.textContent = `就绪 · 3D素体 (${bones.size}骨) + 2D五官 (${face2d.meshes.length}层) · 投影面片×${patchedCount}`;
       } catch (err) {

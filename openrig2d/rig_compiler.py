@@ -1988,8 +1988,13 @@ def compile_puppet(
                 skin_weights=sb[1] if sb is not None else None,
             )
             _apply_mesh_bindings(am, meta_by_id[lyr.id], cfg, skull, present_ids)
-            if am.clip_mask and am.clip_mask not in present_ids:
-                am.clip_mask = None
+            if face_only:
+                if am.clip_mask and am.clip_mask not in present_ids:
+                    am.clip_mask = None
+                # Multiply blend against transparent (0,0,0,0) offscreen canvas turns blush dark grey;
+                # use straight alpha normal blend on transparent face-only projection canvases!
+                if am.blend == "multiply":
+                    am.blend = "normal"
             meshes.append(am)
 
         physics = [] if face_only else build_physics_chains()
