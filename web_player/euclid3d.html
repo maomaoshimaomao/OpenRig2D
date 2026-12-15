@@ -154,6 +154,7 @@
           <button id="btnCam" class="primary">开启 60fps 实时面捕</button>
           <button id="btnReset">重置姿态</button>
           <button id="btnPip" class="active">2D源预览</button>
+          <button id="btnOutline" class="active">二次元描边</button>
         </div>
         <div class="hint" style="margin-top:6px">
           左键拖动 360° 旋转视角 · 滚轮缩放 · 右键平移<br/>
@@ -323,25 +324,40 @@
     };
 
     function patchBodyAnimeCel(mat) {
-      mat.roughness = 0.96;
+      // Kill ALL plastic/ceramic PBR specular glare (zero oil shine on skin, thighs, hair!)
+      mat.roughness = 1.0;
       mat.metalness = 0.0;
+      mat.roughnessMap = null;
+      mat.metalnessMap = null;
+      mat.envMapIntensity = 0.0;
       mat.onBeforeCompile = (shader) => {
         shader.fragmentShader = shader.fragmentShader
           .replace('#include <common>', `#include <common>\nvec3 gAnimeBodyLin;`)
           .replace('#include <map_fragment>', `#include <map_fragment>\ngAnimeBodyLin = diffuseColor.rgb;`)
           .replace(
-            '#include <emissivemap_fragment>',
-            `#include <emissivemap_fragment>
-            // Flat-cel anime luminance floor: keeps pastel Tripo colors rich with subtle 3D shading
-            totalEmissiveRadiance += gAnimeBodyLin * 0.58;`
+            '#include <lights_fragment_end>',
+            `#include <lights_fragment_end>
+            reflectedLight.directSpecular = vec3(0.0);
+            reflectedLight.indirectSpecular = vec3(0.0);
+            // Soft 2-tone matte anime cel ramp (clean pastel colors, zero muddy grey shading)
+            vec3 celLum = clamp(reflectedLight.directDiffuse + reflectedLight.indirectDiffuse, vec3(0.0), vec3(1.2));
+            float luma = dot(celLum, vec3(0.299, 0.587, 0.114));
+            float celBand = smoothstep(0.22, 0.58, luma);
+            vec3 celTint = mix(vec3(0.84, 0.80, 0.83), vec3(1.02, 1.01, 1.00), celBand);
+            reflectedLight.directDiffuse = gAnimeBodyLin * celTint;
+            reflectedLight.indirectDiffuse = vec3(0.0);`
           );
       };
       mat.needsUpdate = true;
     }
 
     function patchFaceMaterial(mat) {
-      mat.roughness = 0.96;
+      // Kill ALL plastic/ceramic PBR specular glare on chin, cheeks & nose!
+      mat.roughness = 1.0;
       mat.metalness = 0.0;
+      mat.roughnessMap = null;
+      mat.metalnessMap = null;
+      mat.envMapIntensity = 0.0;
       mat.onBeforeCompile = (shader) => {
         Object.assign(shader.uniforms, projUniforms);
         shader.vertexShader = shader.vertexShader
@@ -389,15 +405,21 @@
                 float rEff = max(uEyeFrontZ, 0.045);
                 float xSurf = mix(pRel.x, rEff * theta, uCylWrap);
 
-                // Camera-angle distortion correction (Euclid view compensation)
+                // Full 2D-axis Camera-Angle Distortion Correction (BOTH Yaw AND Pitch!)
                 float yaw = clamp(atan(uViewDirHead.x, max(uViewDirHead.z, 0.05)), -1.05, 1.05);
-                float pitch = clamp(asin(clamp(uViewDirHead.y, -0.82, 0.82)), -0.75, 0.75);
+                float pitch = clamp(asin(clamp(uViewDirHead.y, -0.82, 0.82)), -0.78, 0.78);
                 float zDelta = bPos.z - uEyeFrontZ;
+
+                // Horizontal yaw parallax + far-eye anti-squash
                 float noseParallax = zDelta * sin(yaw) * uDistortComp * 0.28;
                 float farSide = clamp(-sign(yaw) * xSurf / max(uEyeDist, 0.02), 0.0, 1.4);
                 float farComp = -sign(yaw) * abs(sin(yaw)) * uDistortComp * 0.005 * farSide;
                 float xCorr = xSurf + noseParallax + farComp;
-                float yCorr = pRel.y + zDelta * sin(pitch) * uDistortComp * 0.20;
+
+                // Vertical pitch anti-squish (prevents "dead-fish slit eyes" when looking up/down!)
+                float pitchAntiSquish = mix(1.0, max(cos(pitch), 0.58), uDistortComp * 0.82);
+                float yShift = -sin(pitch) * uDistortComp * (uEyeDist * 0.10);
+                float yCorr = (pRel.y + zDelta * sin(pitch) * uDistortComp * 0.22) * pitchAntiSquish + yShift;
 
                 vec2 faceUV = vec2(
                   uEyeUV.x + xCorr * uScaleUV.x + uOffsetUV.x,
@@ -422,11 +444,18 @@
             }`
           )
           .replace(
-            '#include <emissivemap_fragment>',
-            `#include <emissivemap_fragment>
-            // Pure luminous anime cel face skin + vibrant 2D eyes (zero grey clay shadows!)
-            totalEmissiveRadiance += gSkinBaseLin * (1.0 - gEuclidFaceAlpha) * 0.64;
-            totalEmissiveRadiance += gEuclidFaceLin * gEuclidFaceAlpha * uSelfLit;`
+            '#include <lights_fragment_end>',
+            `#include <lights_fragment_end>
+            // Pure matte anime face cel shading: ZERO specular ceramic sheen + soft warm cheek gradient
+            reflectedLight.directSpecular = vec3(0.0);
+            reflectedLight.indirectSpecular = vec3(0.0);
+            vec3 fCelLum = clamp(reflectedLight.directDiffuse + reflectedLight.indirectDiffuse, vec3(0.0), vec3(1.2));
+            float fLuma = dot(fCelLum, vec3(0.299, 0.587, 0.114));
+            float fBand = smoothstep(0.18, 0.55, fLuma);
+            vec3 skinCel = gSkinBaseLin * mix(vec3(0.93, 0.89, 0.90), vec3(1.03, 1.01, 1.00), fBand);
+            vec3 eyeCel = gEuclidFaceLin * mix(0.95, 1.06, uSelfLit);
+            reflectedLight.directDiffuse = mix(skinCel, eyeCel, gEuclidFaceAlpha);
+            reflectedLight.indirectDiffuse = vec3(0.0);`
           );
       };
       mat.needsUpdate = true;
@@ -734,6 +763,15 @@
       btnPip.classList.toggle('active', !pipWrap.classList.contains('hidden'));
     });
 
+    const outlineMeshes = [];
+    let outlineEnabled = true;
+    const btnOutline = document.getElementById('btnOutline');
+    btnOutline.addEventListener('click', () => {
+      outlineEnabled = !outlineEnabled;
+      btnOutline.classList.toggle('active', outlineEnabled);
+      for (const om of outlineMeshes) om.visible = outlineEnabled;
+    });
+
     document.getElementById('btnReset').addEventListener('click', () => {
       face2d.resetAllParams();
       for (const [pid, , , , , def] of FACE_SLIDER_DEFS) faceSliderCtrls[pid].set(def);
@@ -892,6 +930,7 @@
         const faceMatHint = (glbMeta?.face_material_name || 'face.portrait').toLowerCase();
         const faceNodeHint = (glbMeta?.face_node_name || '').toLowerCase();
 
+        const meshesToOutline = [];
         modelRoot.traverse((obj) => {
           if (obj.isBone) {
             const k = normBoneKey(obj.name);
@@ -918,8 +957,41 @@
                 patchBodyAnimeCel(m);
               }
             }
+            meshesToOutline.push(obj);
           }
         });
+
+        // Add subtle warm-brown inverted-hull anime cel outline (Genshin/StarRail style)
+        const outlineThickness = 0.00105 / (glbMeta?.model_scale || 1.0);
+        const outlineMat = new THREE.MeshBasicMaterial({
+          color: new THREE.Color(0x5a4648),
+          side: THREE.BackSide,
+          transparent: true,
+          opacity: 0.58,
+          depthWrite: true,
+        });
+        outlineMat.onBeforeCompile = (shader) => {
+          shader.vertexShader = shader.vertexShader.replace(
+            '#include <begin_vertex>',
+            `#include <begin_vertex>\ntransformed += normalize(objectNormal) * ${outlineThickness.toFixed(6)};`
+          );
+        };
+        for (const srcMesh of meshesToOutline) {
+          let om;
+          if (srcMesh.isSkinnedMesh) {
+            om = new THREE.SkinnedMesh(srcMesh.geometry, outlineMat);
+            om.bind(srcMesh.skeleton, srcMesh.bindMatrix);
+          } else {
+            om = new THREE.Mesh(srcMesh.geometry, outlineMat);
+          }
+          om.position.copy(srcMesh.position);
+          om.quaternion.copy(srcMesh.quaternion);
+          om.scale.copy(srcMesh.scale);
+          om.frustumCulled = false;
+          om.visible = outlineEnabled;
+          if (srcMesh.parent) srcMesh.parent.add(om);
+          outlineMeshes.push(om);
+        }
 
         calibrateProjection();
         // Gentle default rosy cheek glow on clean porcelain face-only projection

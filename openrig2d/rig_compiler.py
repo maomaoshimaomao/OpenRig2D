@@ -1993,8 +1993,8 @@ def compile_puppet(
                     am.clip_mask = None
                 # Multiply blend against transparent (0,0,0,0) offscreen canvas turns blush dark grey;
                 # use straight alpha normal blend on transparent face-only projection canvases!
-                if am.blend == "multiply":
-                    am.blend = "normal"
+                if am.blend_mode == "multiply":
+                    am.blend_mode = "normal"
             meshes.append(am)
 
         physics = [] if face_only else build_physics_chains()
