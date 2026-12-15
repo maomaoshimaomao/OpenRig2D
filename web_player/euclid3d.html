@@ -163,6 +163,18 @@
       </div>
 
       <div class="sec">
+        <h3>🎨 渲染管线 A/B 对比（标准 vs 星铁）</h3>
+        <div class="row" id="stylePresets">
+          <button data-style="standard">标准柔和对照版</button>
+          <button data-style="starrail" class="active">★ 星铁风格优化版</button>
+        </div>
+        <div id="lightSliders" style="margin-top:6px"></div>
+        <div class="hint" style="margin-top:4px">
+          星铁版启用：面部 SDF 二次元切影（鼻影/脸颊）、暖桃色次表面过渡带、发丝天使环高光、菲涅尔边缘光与贴图彩色描边。
+        </div>
+      </div>
+
+      <div class="sec">
         <h3>📸 360° 视角预设</h3>
         <div class="row" id="camPresets">
           <button data-cam="front" class="active">正面特写</button>
@@ -310,6 +322,109 @@
     faceTex.generateMipmaps = false;
 
     // ------------------------------------------------------------------
+    // 2.5 Honkai: Star Rail Procedural Anime Face SDF Shadow Map (512x512)
+    //     Encodes clean anime forehead/nose-bridge/cheek/chin shadow planes
+    //     so side-lighting sweeps crisp Hoyoverse-style shadows without
+    //     muddy 3D sphere-normal artifacts!
+    // ------------------------------------------------------------------
+    function buildAnimeFaceSdfTexture() {
+      const N = 512;
+      const c = document.createElement('canvas');
+      c.width = N; c.height = N;
+      const ctx = c.getContext('2d');
+      const img = ctx.createImageData(N, N);
+      const d = img.data;
+      const clamp01 = (v) => Math.max(0, Math.min(1, v));
+      const ss = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+
+      // Face UV coords: u=0.5 is nose centerline, v_tex=0.615 is eye line (top=1, bottom=0 in GL UV)
+      // Canvas y=0 is top (GL v=1), y=N-1 is bottom (GL v=0)
+      for (let py = 0; py < N; py++) {
+        const v = 1.0 - (py + 0.5) / N;
+        const dy = v - 0.615; // >0 forehead, 0 eye line, -0.10 nose tip, -0.18 mouth, -0.28 chin
+        for (let px = 0; px < N; px++) {
+          const u = (px + 0.5) / N;
+          // Half-space horizontal coordinate: u=0 is left cheek, u=1 is right cheek
+          // Threshold map represents light coming from the RIGHT (+X) sweeping across to LEFT (-X):
+          //   higher value (closer to 1.0) => stays LIT longer; lower value => enters SHADOW earlier
+          const xNorm = (u - 0.5) / 0.34; // -1 left cheek edge .. +1 right cheek edge
+
+          // 1. Base sculpted anime cheek-plane slope (clean diagonal sweep, wider lit brow/cheekbone)
+          let cheekCurve = 0.0;
+          if (dy > 0.04) {
+            // Forehead gently rounds back
+            cheekCurve = -0.14 * ss(0.04, 0.24, dy);
+          } else if (dy > -0.15) {
+            // Cheekbone catches light cleanly
+            cheekCurve = 0.14 * Math.sin(clamp01((dy + 0.15) / 0.19) * Math.PI);
+          } else {
+            // Jaw & chin taper inward cleanly
+            cheekCurve = -0.22 * ss(-0.15, -0.34, dy);
+          }
+          let val = 0.52 + xNorm * 0.44 + cheekCurve * 0.16;
+
+          // 2. Eye-socket protection zone (keep eyes & inner-cheek clean until deep side-light!)
+          const eyeDistL = Math.hypot((u - 0.34) / 0.11, (dy - 0.0) / 0.065);
+          const eyeDistR = Math.hypot((u - 0.66) / 0.11, (dy - 0.0) / 0.065);
+          const eyeKeep = (1.0 - ss(0.65, 1.35, eyeDistL)) * 0.10 + (1.0 - ss(0.65, 1.35, eyeDistR)) * 0.10;
+          val += eyeKeep;
+
+          // 3. Iconic Star Rail anime nose-bridge + crisp nose-tip triangular shadow!
+          //    When light comes from right (+X), shadow falls just LEFT of centerline (u in 0.44..0.505)
+          const noseY = ss(-0.155, -0.105, dy) * (1.0 - ss(-0.02, 0.035, dy));
+          const noseWidth = 0.018 + 0.022 * ss(-0.02, -0.125, dy);
+          const noseCenter = 0.486 - 0.008 * ss(-0.02, -0.125, dy);
+          const noseDist = Math.abs(u - noseCenter) / Math.max(noseWidth, 0.008);
+          const noseShadow = (1.0 - ss(0.45, 1.15, noseDist)) * noseY;
+          val -= noseShadow * 0.24;
+
+          // Tiny crisp lower-lip dimple shadow pocket
+          const lipDist = Math.hypot((u - 0.495) / 0.048, (dy + 0.225) / 0.022);
+          val -= (1.0 - ss(0.35, 1.1, lipDist)) * 0.16;
+
+          // Soft temple/hairline side darkening
+          const sideEdge = ss(0.55, 1.05, Math.abs(xNorm));
+          val -= sideEdge * 0.10;
+
+          const b = Math.round(clamp01(val) * 255);
+          const idx = (py * N + px) * 4;
+          d[idx] = b; d[idx + 1] = b; d[idx + 2] = b; d[idx + 3] = 255;
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.NoColorSpace;
+      tex.minFilter = THREE.LinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.wrapS = THREE.ClampToEdgeWrapping;
+      tex.wrapT = THREE.ClampToEdgeWrapping;
+      tex.needsUpdate = true;
+      return tex;
+    }
+    const faceSdfTex = buildAnimeFaceSdfTexture();
+
+    const styleState = {
+      mode: (qs.get('style') || 'starrail').toLowerCase() === 'standard' ? 'standard' : 'starrail',
+      lightAngleDeg: 34,
+    };
+
+    const styleUniforms = {
+      uStarRail: { value: styleState.mode === 'starrail' ? 1.0 : 0.0 },
+      uFaceSdfTex: { value: faceSdfTex },
+      uLightDirHead: { value: new THREE.Vector3(0.45, 0.65, 0.60).normalize() },
+      uLightDirWorld: { value: new THREE.Vector3(1.25, 2.25, 1.75).normalize() },
+      uIsHair: { value: 0.0 },
+    };
+
+    function updateKeyLightFromAngle() {
+      const rad = THREE.MathUtils.degToRad(styleState.lightAngleDeg);
+      const r = 2.15;
+      keyLight.position.set(Math.sin(rad) * r, 2.25, Math.cos(rad) * r);
+      styleUniforms.uLightDirWorld.value.copy(keyLight.position).sub(keyLight.target.position).normalize();
+    }
+    updateKeyLightFromAngle();
+
+    // ------------------------------------------------------------------
     // 3. Projection Uniforms & Euclid View-Angle Distortion Shader
     // ------------------------------------------------------------------
     const projState = {
@@ -337,7 +452,7 @@
       uAxisXFront: { value: 0.0 },
     };
 
-    function patchBodyAnimeCel(mat) {
+    function patchBodyAnimeCel(mat, isHairMesh = false) {
       // Kill ALL plastic/ceramic PBR specular glare (zero oil shine on skin, thighs, hair!)
       mat.roughness = 1.0;
       mat.metalness = 0.0;
@@ -345,19 +460,85 @@
       mat.metalnessMap = null;
       mat.envMapIntensity = 0.0;
       mat.onBeforeCompile = (shader) => {
+        shader.uniforms.uStarRail = styleUniforms.uStarRail;
+        shader.uniforms.uLightDirWorld = styleUniforms.uLightDirWorld;
+        shader.uniforms.uIsHair = { value: isHairMesh ? 1.0 : 0.0 };
+        shader.vertexShader = shader.vertexShader
+          .replace('#include <common>', `#include <common>\nvarying vec3 vWorldNormalHsr;\nvarying vec3 vWorldPosHsr;\nvarying vec3 vBindPosHsr;`)
+          .replace(
+            '#include <begin_vertex>',
+            `vBindPosHsr = position;\n#include <begin_vertex>`
+          )
+          .replace(
+            '#include <worldpos_vertex>',
+            `#include <worldpos_vertex>
+            vWorldPosHsr = (modelMatrix * vec4(transformed, 1.0)).xyz;
+            vWorldNormalHsr = normalize(mat3(modelMatrix) * objectNormal);`
+          );
         shader.fragmentShader = shader.fragmentShader
-          .replace('#include <common>', `#include <common>\nvec3 gAnimeBodyLin;`)
+          .replace(
+            '#include <common>',
+            `#include <common>
+            uniform float uStarRail;
+            uniform vec3 uLightDirWorld;
+            uniform float uIsHair;
+            varying vec3 vWorldNormalHsr;
+            varying vec3 vWorldPosHsr;
+            varying vec3 vBindPosHsr;
+            vec3 gAnimeBodyLin;`
+          )
           .replace('#include <map_fragment>', `#include <map_fragment>\ngAnimeBodyLin = diffuseColor.rgb;`)
           .replace(
             '#include <lights_fragment_end>',
             `#include <lights_fragment_end>
             reflectedLight.directSpecular = vec3(0.0);
             reflectedLight.indirectSpecular = vec3(0.0);
-            // Soft 2-tone matte anime cel ramp with real cast shadow contrast (warm lavender-peach shadow!)
             float directL = dot(reflectedLight.directDiffuse, vec3(0.299, 0.587, 0.114));
-            float celBand = smoothstep(0.10, 0.34, directL);
-            vec3 celTint = mix(vec3(0.83, 0.78, 0.82), vec3(1.02, 1.01, 1.00), celBand);
-            reflectedLight.directDiffuse = gAnimeBodyLin * celTint;
+
+            // 1) Standard soft anime cel baseline
+            float celBandStd = smoothstep(0.10, 0.34, directL);
+            vec3 stdCol = gAnimeBodyLin * mix(vec3(0.83, 0.78, 0.82), vec3(1.02, 1.01, 1.00), celBandStd);
+
+            // 2) Honkai: Star Rail upgraded anime cel:
+            //    crisp 2-band terminator + warm coral-peach SSS edge + cool skylight shadow
+            //    + anisotropic jagged hair angel-ring ribbon + directional Fresnel rim light!
+            vec3 N = normalize(vWorldNormalHsr);
+            vec3 V = normalize(cameraPosition - vWorldPosHsr);
+            vec3 L = normalize(uLightDirWorld);
+            float ndl = dot(N, L);
+            float shadowVis = smoothstep(0.04, 0.22, directL);
+            float hsrLit = smoothstep(-0.04, 0.14, ndl) * mix(0.25, 1.0, shadowVis);
+            // Warm Hoyoverse terminator SSS glow right along the shadow edge
+            float termBand = exp(-pow((hsrLit - 0.45) / 0.18, 2.0));
+            vec3 hsrShadowTint = mix(vec3(0.75, 0.72, 0.84), vec3(0.84, 0.76, 0.80), uIsHair);
+            vec3 hsrLitTint = vec3(1.05, 1.03, 1.02);
+            vec3 hsrTint = mix(hsrShadowTint, hsrLitTint, hsrLit);
+            hsrTint += vec3(0.075, 0.022, 0.028) * termBand;
+
+            vec3 hsrCol = gAnimeBodyLin * hsrTint;
+
+            // Star Rail Hair Angel-Ring Specular Ribbon (jagged strand silk highlight!)
+            if (uIsHair > 0.5 && uStarRail > 0.5) {
+              vec3 H = normalize(L + V);
+              float ang = atan(vBindPosHsr.z, vBindPosHsr.x);
+              float strandJagged = 0.5 + 0.5 * sin(ang * 34.0 + vBindPosHsr.y * 18.0) * cos(ang * 19.0 - 0.7);
+              float hY = vBindPosHsr.y;
+              // Shift highlight band subtly with view pitch & strand wave
+              float crownBand = exp(-pow((H.y - 0.42 + (strandJagged - 0.5) * 0.16) / 0.11, 2.0));
+              float specMask = smoothstep(0.32, 0.62, crownBand) * smoothstep(-0.1, 0.35, ndl) * smoothstep(0.15, 0.65, max(dot(N, V), 0.0));
+              // Keep highlight centered on upper-mid hair crown (never muddy on lower tips)
+              float heightGate = smoothstep(0.76, 0.86, hY) * (1.0 - smoothstep(0.95, 1.02, hY));
+              vec3 angelColor = mix(gAnimeBodyLin * 1.45, vec3(1.0, 0.96, 0.94), 0.55);
+              hsrCol += angelColor * specMask * heightGate * 0.34;
+            }
+
+            // Star Rail Directional Cel Rim Light (crisp luminous edge on lit side!)
+            float fresnel = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.3);
+            float rimGate = smoothstep(0.38, 0.56, fresnel) * smoothstep(-0.18, 0.45, ndl);
+            vec3 rimColor = mix(vec3(0.92, 0.95, 1.0), vec3(1.0, 0.93, 0.90), uIsHair);
+            hsrCol += rimColor * rimGate * (uIsHair > 0.5 ? 0.22 : 0.18);
+
+            reflectedLight.directDiffuse = mix(stdCol, hsrCol, uStarRail);
             reflectedLight.indirectDiffuse = vec3(0.0);`
           );
       };
@@ -373,16 +554,32 @@
       mat.envMapIntensity = 0.0;
       mat.onBeforeCompile = (shader) => {
         Object.assign(shader.uniforms, projUniforms);
+        shader.uniforms.uStarRail = styleUniforms.uStarRail;
+        shader.uniforms.uFaceSdfTex = styleUniforms.uFaceSdfTex;
+        shader.uniforms.uLightDirHead = styleUniforms.uLightDirHead;
+        shader.uniforms.uLightDirWorld = styleUniforms.uLightDirWorld;
         shader.vertexShader = shader.vertexShader
-          .replace('#include <common>', `#include <common>\nvarying vec3 vBindPos;`)
-          .replace('#include <begin_vertex>', `vBindPos = position;\n#include <begin_vertex>`);
+          .replace('#include <common>', `#include <common>\nvarying vec3 vBindPos;\nvarying vec3 vWorldNormalFace;\nvarying vec3 vWorldPosFace;`)
+          .replace('#include <begin_vertex>', `vBindPos = position;\n#include <begin_vertex>`)
+          .replace(
+            '#include <worldpos_vertex>',
+            `#include <worldpos_vertex>
+            vWorldPosFace = (modelMatrix * vec4(transformed, 1.0)).xyz;
+            vWorldNormalFace = normalize(mat3(modelMatrix) * objectNormal);`
+          );
 
         shader.fragmentShader = shader.fragmentShader
           .replace(
             '#include <common>',
             `#include <common>
             varying vec3 vBindPos;
+            varying vec3 vWorldNormalFace;
+            varying vec3 vWorldPosFace;
             uniform sampler2D uFaceTex;
+            uniform sampler2D uFaceSdfTex;
+            uniform float uStarRail;
+            uniform vec3 uLightDirHead;
+            uniform vec3 uLightDirWorld;
             uniform vec3 uEyeCenter;
             uniform float uEyeDist;
             uniform float uEyeFrontZ;
@@ -397,7 +594,9 @@
             uniform float uAxisXFront;
             vec3 gEuclidFaceLin;
             float gEuclidFaceAlpha;
-            vec3 gSkinBaseLin;`
+            vec3 gSkinBaseLin;
+            vec2 gFaceSdfUV;
+            float gFaceFrontMask;`
           )
           .replace(
             '#include <map_fragment>',
@@ -405,18 +604,24 @@
             gEuclidFaceLin = vec3(0.0);
             gEuclidFaceAlpha = 0.0;
             gSkinBaseLin = diffuseColor.rgb;
+            gFaceSdfUV = vec2(0.5, 0.5);
+            gFaceFrontMask = 0.0;
             {
               // Normalize bind-pose coords to +X=viewerRight, +Y=up, +Z=front
               vec3 bPos = uAxisXFront > 0.5 ? vec3(-vBindPos.z, vBindPos.y, vBindPos.x) : vBindPos;
               float zGateLo = uEyeFrontZ * 0.35;
               float zGateHi = uEyeFrontZ * 0.65;
               float frontMask = smoothstep(zGateLo, zGateHi, bPos.z);
+              gFaceFrontMask = frontMask;
               if (frontMask > 0.001) {
                 vec3 pRel = bPos - vec3(uEyeCenter.x, uEyeCenter.y, 0.0);
                 float zSafe = max(bPos.z, 0.002);
                 float theta = atan(pRel.x, zSafe);
                 float rEff = max(uEyeFrontZ, 0.045);
                 float xSurf = mix(pRel.x, rEff * theta, uCylWrap);
+
+                // Fixed bind-space UV for Star Rail Face SDF (never shifts with camera angle!)
+                gFaceSdfUV = clamp(vec2(uEyeUV.x + xSurf * uScaleUV.x, uEyeUV.y + pRel.y * uScaleUV.y), 0.002, 0.998);
 
                 // Full 2D-axis Camera-Angle Distortion Correction (BOTH Yaw AND Pitch!)
                 float yaw = clamp(atan(uViewDirHead.x, max(uViewDirHead.z, 0.05)), -1.05, 1.05);
@@ -459,19 +664,53 @@
           .replace(
             '#include <lights_fragment_end>',
             `#include <lights_fragment_end>
-            // Structured matte anime face cel shading:
-            //   - Uses REAL 3D key-light + bangs cast shadow (directDiffuse) for forehead/cheek/chin structure!
-            //   - Warm peach-coral cel shadow tint (NEVER muddy grey!)
-            //   - Eyes stay crisp & luminous while receiving gentle shadow continuity under bangs
             reflectedLight.directSpecular = vec3(0.0);
             reflectedLight.indirectSpecular = vec3(0.0);
             float fDirectL = dot(reflectedLight.directDiffuse, vec3(0.299, 0.587, 0.114));
-            float fBand = smoothstep(0.08, 0.36, fDirectL);
-            vec3 skinShadowTint = vec3(0.85, 0.74, 0.75);
-            vec3 skinLitTint = vec3(1.02, 1.00, 0.99);
-            vec3 skinCel = gSkinBaseLin * mix(skinShadowTint, skinLitTint, fBand);
-            vec3 eyeCel = gEuclidFaceLin * mix(vec3(0.92, 0.90, 0.93), vec3(1.04, 1.03, 1.02), mix(fBand, 1.0, uSelfLit));
-            reflectedLight.directDiffuse = mix(skinCel, eyeCel, gEuclidFaceAlpha);
+
+            // 1) Standard soft structured anime cel baseline
+            float fBandStd = smoothstep(0.08, 0.36, fDirectL);
+            vec3 skinCelStd = gSkinBaseLin * mix(vec3(0.85, 0.74, 0.75), vec3(1.02, 1.00, 0.99), fBandStd);
+            vec3 eyeCelStd = gEuclidFaceLin * mix(vec3(0.92, 0.90, 0.93), vec3(1.04, 1.03, 1.02), mix(fBandStd, 1.0, uSelfLit));
+            vec3 faceFinalStd = mix(skinCelStd, eyeCelStd, gEuclidFaceAlpha);
+
+            // 2) Honkai: Star Rail SDF Face Shadow + Crisp Bangs Cast Shadow + Warm Peach SSS Edge + Rim Light!
+            vec2 lightXZ = normalize(vec2(uLightDirHead.x, uLightDirHead.z) + vec2(1e-5, 1e-5));
+            float flipX = lightXZ.x < 0.0 ? 1.0 : 0.0;
+            vec2 sdfUV = vec2(mix(gFaceSdfUV.x, 1.0 - gFaceSdfUV.x, flipX), gFaceSdfUV.y);
+            float sdfVal = texture2D(uFaceSdfTex, sdfUV).r;
+            // Light yaw from front (0 = pure front, 1 = 90 deg side, >1 = back-lit)
+            float frontDot = clamp(lightXZ.y, -1.0, 1.0);
+            float sdfThresh = clamp(0.18 + (1.0 - frontDot) * 0.56, 0.12, 0.92);
+            // Crisp-yet-clean Star Rail SDF face shadow boundary!
+            float sdfLit = smoothstep(sdfThresh - 0.055, sdfThresh + 0.055, sdfVal);
+            // Real 3D bangs cast shadow (from shadow map via fDirectL) + neck/side fallback outside face front
+            float bangsShadow = smoothstep(0.04, 0.22, fDirectL);
+            float neckFallback = smoothstep(0.08, 0.32, fDirectL);
+            float hsrFaceLit = mix(neckFallback, min(sdfLit, mix(0.22, 1.0, bangsShadow)), gFaceFrontMask);
+
+            // Signature Hoyoverse warm coral-peach SSS band right on the shadow terminator!
+            float sssEdge = exp(-pow((hsrFaceLit - 0.48) / 0.18, 2.0));
+            vec3 hsrSkinShadow = vec3(0.83, 0.71, 0.76);
+            vec3 hsrSkinLit = vec3(1.04, 1.02, 1.01);
+            vec3 hsrSkinTint = mix(hsrSkinShadow, hsrSkinLit, hsrFaceLit) + vec3(0.095, 0.025, 0.020) * sssEdge;
+            vec3 skinCelHsr = gSkinBaseLin * hsrSkinTint;
+
+            // Star Rail luminous cheek/jaw directional rim light (never muddy, subtle warm ivory)
+            vec3 Nf = normalize(vWorldNormalFace);
+            vec3 Vf = normalize(cameraPosition - vWorldPosFace);
+            vec3 Lf = normalize(uLightDirWorld);
+            float fRim = pow(1.0 - clamp(dot(Nf, Vf), 0.0, 1.0), 3.6);
+            float fRimGate = smoothstep(0.42, 0.62, fRim) * smoothstep(-0.10, 0.50, dot(Nf, Lf));
+            skinCelHsr += vec3(1.0, 0.94, 0.90) * fRimGate * 0.16;
+
+            // Jewel-bright anime eyes under HSR (slight vibrance lift + clean bangs shadow continuity)
+            vec3 eyeLuma = vec3(dot(gEuclidFaceLin, vec3(0.299, 0.587, 0.114)));
+            vec3 eyeVivid = mix(eyeLuma, gEuclidFaceLin, 1.12);
+            vec3 eyeCelHsr = eyeVivid * mix(vec3(0.91, 0.89, 0.95), vec3(1.07, 1.06, 1.05), mix(hsrFaceLit, 1.0, uSelfLit));
+            vec3 faceFinalHsr = mix(skinCelHsr, eyeCelHsr, gEuclidFaceAlpha);
+
+            reflectedLight.directDiffuse = mix(faceFinalStd, faceFinalHsr, uStarRail);
             reflectedLight.indirectDiffuse = vec3(0.0);`
           );
       };
@@ -695,6 +934,18 @@
       btn.addEventListener('click', () => applyCameraPreset(btn.dataset.cam));
     });
 
+    function applyRenderStyle(mode) {
+      styleState.mode = mode === 'standard' ? 'standard' : 'starrail';
+      styleUniforms.uStarRail.value = styleState.mode === 'starrail' ? 1.0 : 0.0;
+      document.querySelectorAll('#stylePresets button').forEach((b) => {
+        b.classList.toggle('active', b.dataset.style === styleState.mode);
+      });
+    }
+    document.querySelectorAll('#stylePresets button').forEach((btn) => {
+      btn.addEventListener('click', () => applyRenderStyle(btn.dataset.style));
+    });
+    applyRenderStyle(styleState.mode);
+
     function addSlider(container, label, min, max, step, val, onChange) {
       const row = document.createElement('div');
       row.className = 'slider-row';
@@ -716,6 +967,12 @@
         set(v) { inp.value = v; sp.textContent = fmt(v); },
       };
     }
+
+    const lightBox = document.getElementById('lightSliders');
+    const lightAngleCtrl = addSlider(lightBox, '主光角度 (°)', -110, 110, 1, styleState.lightAngleDeg, (v) => {
+      styleState.lightAngleDeg = v;
+      updateKeyLightFromAngle();
+    });
 
     const boneSliderCtrls = {};
     const boneBox = document.getElementById('boneSliders');
@@ -959,6 +1216,9 @@
             const nameLow = (obj.name || '').toLowerCase();
             const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
             let objIsFace = false;
+            const bb = obj.geometry?.boundingBox || (obj.geometry?.computeBoundingBox(), obj.geometry?.boundingBox);
+            const eyeYRef = glbMeta?.landmarks?.eye_center?.[1] || 0.85;
+            const looksLikeUpperHair = !!(bb && bb.max.y > eyeYRef * 0.96);
             for (const m of mats) {
               if (!m) continue;
               const mLow = (m.name || '').toLowerCase();
@@ -973,41 +1233,64 @@
                 patchedCount++;
                 objIsFace = true;
               } else {
-                patchBodyAnimeCel(m);
+                patchBodyAnimeCel(m, looksLikeUpperHair);
               }
             }
+            const isUpperHair = !objIsFace && looksLikeUpperHair;
             // Enable real-time 3D bangs-cast-shadow onto face & chin-cast-shadow onto neck!
             obj.castShadow = true;
             // Hair strands cast crisp shadows onto face/neck without messy hair-on-hair shadow acne
-            const bb = obj.geometry?.boundingBox || (obj.geometry?.computeBoundingBox(), obj.geometry?.boundingBox);
-            const isUpperHair = !objIsFace && bb && bb.max.y > (glbMeta?.landmarks?.eye_center?.[1] || 0.85) * 0.96;
             obj.receiveShadow = objIsFace || !isUpperHair;
             meshesToOutline.push(obj);
           }
         });
 
-        // Add subtle warm-brown inverted-hull anime cel outline (Genshin/StarRail style)
-        const outlineThickness = 0.00105 / (glbMeta?.model_scale || 1.0);
-        const outlineMat = new THREE.MeshBasicMaterial({
-          color: new THREE.Color(0x5a4648),
-          side: THREE.BackSide,
-          transparent: true,
-          opacity: 0.58,
-          depthWrite: true,
-        });
-        outlineMat.onBeforeCompile = (shader) => {
-          shader.vertexShader = shader.vertexShader.replace(
-            '#include <begin_vertex>',
-            `#include <begin_vertex>\ntransformed += normalize(objectNormal) * ${outlineThickness.toFixed(6)};`
-          );
-        };
+        // Add subtle anime cel outline:
+        //   - Standard mode: uniform warm-brown outline
+        //   - Star Rail mode: albedo-tinted colored inner outline (hair=warm brown, collar=deep slate, skin=peach-brown!)
+        const outlineThickness = 0.00095 / (glbMeta?.model_scale || 1.0);
+        const outlineMatCache = new Map();
+        function getOutlineMaterialFor(srcMesh) {
+          const srcMat = Array.isArray(srcMesh.material) ? srcMesh.material[0] : srcMesh.material;
+          const mapTex = srcMat?.map || null;
+          const cacheKey = mapTex ? mapTex.uuid : 'nomap';
+          if (outlineMatCache.has(cacheKey)) return outlineMatCache.get(cacheKey);
+          const oMat = new THREE.MeshBasicMaterial({
+            color: new THREE.Color(0xffffff),
+            map: mapTex,
+            side: THREE.BackSide,
+            transparent: true,
+            opacity: 0.66,
+            depthWrite: true,
+          });
+          oMat.onBeforeCompile = (shader) => {
+            shader.uniforms.uStarRail = styleUniforms.uStarRail;
+            shader.vertexShader = shader.vertexShader.replace(
+              '#include <begin_vertex>',
+              `#include <begin_vertex>\ntransformed += normalize(objectNormal) * ${outlineThickness.toFixed(6)};`
+            );
+            shader.fragmentShader = shader.fragmentShader
+              .replace('#include <common>', `#include <common>\nuniform float uStarRail;`)
+              .replace(
+                '#include <map_fragment>',
+                `#include <map_fragment>
+                vec3 stdOutline = vec3(0.353, 0.275, 0.282);
+                // HSR colored outline: deepen & gently warm-saturate each part's own texture albedo!
+                vec3 hsrOutline = clamp(diffuseColor.rgb * vec3(0.42, 0.34, 0.38), vec3(0.06), vec3(0.48));
+                diffuseColor.rgb = mix(stdOutline, hsrOutline, uStarRail);`
+              );
+          };
+          outlineMatCache.set(cacheKey, oMat);
+          return oMat;
+        }
         for (const srcMesh of meshesToOutline) {
+          const oMat = getOutlineMaterialFor(srcMesh);
           let om;
           if (srcMesh.isSkinnedMesh) {
-            om = new THREE.SkinnedMesh(srcMesh.geometry, outlineMat);
+            om = new THREE.SkinnedMesh(srcMesh.geometry, oMat);
             om.bind(srcMesh.skeleton, srcMesh.bindMatrix);
           } else {
-            om = new THREE.Mesh(srcMesh.geometry, outlineMat);
+            om = new THREE.Mesh(srcMesh.geometry, oMat);
           }
           om.position.copy(srcMesh.position);
           om.quaternion.copy(srcMesh.quaternion);
@@ -1088,6 +1371,13 @@
           } else {
             projUniforms.uViewDirHead.value.copy(_vCamLocal);
           }
+          // Compute head-local key light direction for Star Rail SDF Face Shadow!
+          const lLoc = _vCamLocal.copy(styleUniforms.uLightDirWorld.value).transformDirection(_mInv).normalize();
+          if (projUniforms.uAxisXFront.value > 0.5) {
+            styleUniforms.uLightDirHead.value.set(-lLoc.z, lLoc.y, lLoc.x);
+          } else {
+            styleUniforms.uLightDirHead.value.copy(lLoc);
+          }
         }
       }
 
@@ -1099,6 +1389,8 @@
     window.__euclid3d = {
       isReady: () => loadedOk,
       setCameraPreset: (k) => applyCameraPreset(k),
+      setStyle: (m) => applyRenderStyle(m),
+      setLightAngle: (deg) => { styleState.lightAngleDeg = deg; lightAngleCtrl.set(deg); updateKeyLightFromAngle(); },
       playClip: (name) => { if (window.__playGlbClip) window.__playGlbClip(name); },
       setPose: (patch) => {
         if (window.__playGlbClip) window.__playGlbClip(null);
