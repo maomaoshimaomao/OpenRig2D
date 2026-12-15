@@ -126,14 +126,16 @@ function keyformWeights(axes, params) {
 }
 
 export class OpenRig2DPlayer {
-  constructor(canvas, { transparent = false } = {}) {
+  constructor(canvas, { transparent = false, preserveDrawingBuffer = false, fixedSize = null, cropRect = null } = {}) {
     this.canvas = canvas;
     this.transparent = transparent;
+    this.fixedSize = fixedSize;
+    this.cropRect = cropRect;
     const gl = canvas.getContext('webgl2', {
       alpha: true,
       antialias: true,
       premultipliedAlpha: false,
-      preserveDrawingBuffer: false,
+      preserveDrawingBuffer,
     });
     if (!gl) throw new Error('WebGL2 is required to run OpenRig2D Player');
     this.gl = gl;
@@ -601,8 +603,8 @@ export class OpenRig2DPlayer {
     if (!this.model || !this.atlasTex) return;
     const gl = this.gl;
     const dpr = window.devicePixelRatio || 1;
-    const w = Math.max(2, Math.floor(this.canvas.clientWidth * dpr));
-    const h = Math.max(2, Math.floor(this.canvas.clientHeight * dpr));
+    const w = this.fixedSize ? this.fixedSize[0] : Math.max(2, Math.floor(this.canvas.clientWidth * dpr));
+    const h = this.fixedSize ? this.fixedSize[1] : Math.max(2, Math.floor(this.canvas.clientHeight * dpr));
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
       this.canvas.height = h;
@@ -611,17 +613,23 @@ export class OpenRig2DPlayer {
 
     const cw = this.model.canvas.width;
     const ch = this.model.canvas.height;
-    const aspectOut = w / h;
-    const aspectCan = cw / ch;
-    let halfW, halfH;
-    if (aspectOut >= aspectCan) {
-      halfH = (ch * 0.52) / this.camera.zoom;
-      halfW = halfH * aspectOut;
+    let view;
+    if (this.cropRect) {
+      const [rx, ry, rw, rh] = this.cropRect;
+      view = [rx + rw * 0.5, ry + rh * 0.5, rw * 0.5, rh * 0.5];
     } else {
-      halfW = (cw * 0.52) / this.camera.zoom;
-      halfH = halfW / aspectOut;
+      const aspectOut = w / h;
+      const aspectCan = cw / ch;
+      let halfW, halfH;
+      if (aspectOut >= aspectCan) {
+        halfH = (ch * 0.52) / this.camera.zoom;
+        halfW = halfH * aspectOut;
+      } else {
+        halfW = (cw * 0.52) / this.camera.zoom;
+        halfH = halfW / aspectOut;
+      }
+      view = [cw * 0.5 - this.camera.panX, ch * 0.5 - this.camera.panY, halfW, halfH];
     }
-    const view = [cw * 0.5 - this.camera.panX, ch * 0.5 - this.camera.panY, halfW, halfH];
 
     const defState = this._evalDeformers();
     const evaluated = [];

@@ -1,0 +1,881 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OpenRig2D Euclid-3D — 3D无脸素体 + 2D五官实时投影工作台</title>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: rgba(15, 23, 42, 0.90);
+      --border: rgba(148, 163, 184, 0.22);
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent2: #f472b6;
+      --ok: #34d399;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+      background: radial-gradient(circle at 38% 35%, #1d2a49 0%, #0b1020 75%);
+      color: var(--text);
+    }
+    body.obs-mode { background: transparent !important; }
+    body.obs-mode #sidebar, body.obs-mode #hud, body.obs-mode #pipWrap { display: none !important; }
+
+    #app { display: flex; width: 100%; height: 100%; }
+    #stage { position: relative; flex: 1; height: 100%; min-width: 0; }
+    #gl3d { width: 100%; height: 100%; display: block; }
+
+    #hud {
+      position: absolute; top: 14px; left: 16px;
+      display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+      background: var(--panel); border: 1px solid var(--border);
+      padding: 8px 14px; border-radius: 12px; backdrop-filter: blur(12px);
+      font-size: 13px; z-index: 10;
+    }
+    .badge {
+      background: linear-gradient(135deg, rgba(56,189,248,0.22), rgba(244,114,182,0.22));
+      color: #bae6fd; border: 1px solid rgba(56,189,248,0.45);
+      padding: 2px 9px; border-radius: 999px; font-weight: 700; font-size: 11px;
+    }
+    #status { color: var(--muted); }
+    #fps { color: var(--ok); font-variant-numeric: tabular-nums; font-weight: 600; }
+
+    #pipWrap {
+      position: absolute; left: 16px; bottom: 16px;
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 12px; padding: 8px; backdrop-filter: blur(10px);
+      display: flex; flex-direction: column; gap: 6px; z-index: 10;
+    }
+    #pipWrap.hidden { display: none; }
+    #pipTitle {
+      font-size: 11px; color: var(--muted); display: flex;
+      justify-content: space-between; align-items: center; gap: 8px;
+    }
+    #facePip {
+      width: 168px; height: 168px; border-radius: 8px;
+      background-image:
+        linear-gradient(45deg, #1e293b 25%, transparent 25%),
+        linear-gradient(-45deg, #1e293b 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #1e293b 75%),
+        linear-gradient(-45deg, transparent 75%, #1e293b 75%);
+      background-size: 16px 16px;
+      background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+      background-color: #0f172a;
+      border: 1px solid rgba(148,163,184,0.25);
+    }
+
+    #camPreview {
+      position: absolute; right: 368px; bottom: 16px;
+      width: 176px; height: 132px; border-radius: 10px;
+      object-fit: cover; transform: scaleX(-1);
+      border: 2px solid var(--accent); display: none; z-index: 10;
+      background: #000;
+    }
+
+    #sidebar {
+      width: 352px; height: 100%; overflow-y: auto;
+      background: var(--panel); border-left: 1px solid var(--border);
+      padding: 14px; backdrop-filter: blur(14px);
+      display: flex; flex-direction: column; gap: 12px; z-index: 10;
+    }
+    .sec {
+      border: 1px solid var(--border); border-radius: 12px;
+      padding: 10px 12px; background: rgba(15, 23, 42, 0.58);
+    }
+    .sec h3 {
+      margin: 0 0 8px; font-size: 12px; letter-spacing: 0.04em;
+      color: #cbd5e1; display: flex; justify-content: space-between; align-items: center;
+    }
+    .row { display: flex; gap: 6px; flex-wrap: wrap; }
+    button {
+      background: rgba(30, 41, 59, 0.92); color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px;
+      padding: 6px 9px; font-size: 12px; cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    button:hover { border-color: var(--accent); color: #fff; }
+    button.active {
+      background: rgba(56, 189, 248, 0.24);
+      border-color: var(--accent); color: #e0f2fe; font-weight: 600;
+    }
+    button.primary {
+      background: linear-gradient(135deg, #0284c7, #0ea5e9);
+      border-color: transparent; color: #fff; font-weight: 600;
+    }
+    button.danger {
+      background: rgba(239, 68, 68, 0.22);
+      border-color: rgba(248, 113, 113, 0.5); color: #fecaca;
+    }
+    .slider-row {
+      display: grid; grid-template-columns: 104px 1fr 44px;
+      align-items: center; gap: 8px; margin: 5px 0; font-size: 12px;
+    }
+    .slider-row label { color: #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .slider-row input[type="range"] { width: 100%; accent-color: var(--accent); }
+    .slider-row span { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 11px; }
+    .hint { font-size: 11px; color: var(--muted); line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <div id="stage">
+      <canvas id="gl3d"></canvas>
+      <div id="hud">
+        <span class="badge">OpenRig2D · Euclid 3D</span>
+        <span id="status">正在加载 3D 素体与 2D 五官引擎...</span>
+        <span id="fps">-- FPS</span>
+      </div>
+      <div id="pipWrap">
+        <div id="pipTitle">
+          <span>2D 五官实时投影源 (WebGL2)</span>
+          <span style="color:#38bdf8">1024²</span>
+        </div>
+        <canvas id="facePip" width="1024" height="1024"></canvas>
+      </div>
+      <video id="camPreview" autoplay playsinline muted></video>
+    </div>
+
+    <aside id="sidebar">
+      <div class="sec">
+        <h3>🎥 摄像头面捕 & OBS 推流</h3>
+        <div class="row">
+          <button id="btnCam" class="primary">开启 60fps 实时面捕</button>
+          <button id="btnReset">重置姿态</button>
+          <button id="btnPip" class="active">2D源预览</button>
+        </div>
+        <div class="hint" style="margin-top:6px">
+          左键拖动 360° 旋转视角 · 滚轮缩放 · 右键平移<br/>
+          网址末尾加 <code>&amp;obs=1</code> 可直接作为 OBS / 直播姬透明窗口源。
+        </div>
+      </div>
+
+      <div class="sec">
+        <h3>📸 360° 视角预设</h3>
+        <div class="row" id="camPresets">
+          <button data-cam="front" class="active">正面特写</button>
+          <button data-cam="left34">左 35° 侧脸</button>
+          <button data-cam="right34">右 35° 侧脸</button>
+          <button data-cam="full">全身视角</button>
+          <button data-cam="back">背面 180°</button>
+          <button data-cam="high">俯拍测试</button>
+        </div>
+      </div>
+
+      <div class="sec">
+        <h3>✨ 2D 动画表情（实时投影至 3D 脸壳）</h3>
+        <div class="row" id="exprGrid"></div>
+      </div>
+
+      <div class="sec">
+        <h3>🦴 3D 骨骼动作与身体控制</h3>
+        <div class="row" style="margin-bottom:8px">
+          <button id="btnIdle3d" class="active">3D 呼吸待机</button>
+          <button id="btnWave3d">3D 抬手挥手</button>
+          <button id="btnTurn3d">3D 转头巡检</button>
+        </div>
+        <div id="boneSliders"></div>
+      </div>
+
+      <div class="sec">
+        <h3>👀 2D 五官精细控制</h3>
+        <div id="faceSliders"></div>
+      </div>
+
+      <div class="sec">
+        <h3>🎯 Euclid 视角畸变校正 & 对齐微调</h3>
+        <div id="projSliders"></div>
+      </div>
+    </aside>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+    import { OpenRig2DPlayer } from './engine.js';
+    import { WebcamFaceTracker } from './tracker.js';
+
+    const qs = new URLSearchParams(location.search);
+    const obsMode = qs.get('obs') === '1';
+    if (obsMode) document.body.classList.add('obs-mode');
+
+    const faceUrl = qs.get('face') || '/model/puppet.json';
+    const glbUrl = qs.get('glb') || '/model3d/character_faceless.glb';
+    const metaUrl = qs.get('meta') || glbUrl.replace(/\.glb$/i, '.meta.json');
+
+    const statusEl = document.getElementById('status');
+    const fpsEl = document.getElementById('fps');
+    const pipWrap = document.getElementById('pipWrap');
+    const faceCanvas = document.getElementById('facePip');
+    const camVideo = document.getElementById('camPreview');
+
+    // ------------------------------------------------------------------
+    // 1. Three.js Renderer, Scene, Camera, Anime Lighting
+    // ------------------------------------------------------------------
+    const glCanvas = document.getElementById('gl3d');
+    const renderer = new THREE.WebGLRenderer({
+      canvas: glCanvas,
+      antialias: true,
+      alpha: true,
+      preserveDrawingBuffer: true,
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.06;
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(28, 1, 0.05, 30);
+    camera.position.set(0.0, 1.24, 0.72);
+
+    const controls = new OrbitControls(camera, glCanvas);
+    controls.target.set(0.0, 1.22, 0.0);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.minDistance = 0.30;
+    controls.maxDistance = 4.0;
+    controls.update();
+
+    // Soft anime studio lighting: frontal-balanced key light to avoid harsh nose/chin shadows
+    const hemi = new THREE.HemisphereLight(0xfff7f4, 0x7b88a8, 1.85);
+    scene.add(hemi);
+    const keyLight = new THREE.DirectionalLight(0xfffaf6, 0.92);
+    keyLight.position.set(0.55, 1.38, 2.8);
+    scene.add(keyLight);
+    const rimLight = new THREE.DirectionalLight(0xa5d8ff, 0.65);
+    rimLight.position.set(-1.5, 1.75, -1.8);
+    scene.add(rimLight);
+    const fillLight = new THREE.DirectionalLight(0xffedf2, 0.58);
+    fillLight.position.set(-1.1, 1.15, 2.2);
+    scene.add(fillLight);
+
+    // Subtle ground shadow disc (hidden in OBS mode)
+    if (!obsMode) {
+      const ground = new THREE.Mesh(
+        new THREE.CircleGeometry(0.55, 48),
+        new THREE.MeshBasicMaterial({ color: 0x050814, transparent: true, opacity: 0.35 })
+      );
+      ground.rotation.x = -Math.PI / 2;
+      ground.position.y = 0.001;
+      scene.add(ground);
+    }
+
+    // ------------------------------------------------------------------
+    // 2. OpenRig2D Offscreen 2D Face Engine (1024x1024 crisp transparent WebGL2)
+    // ------------------------------------------------------------------
+    const face2d = new OpenRig2DPlayer(faceCanvas, {
+      transparent: true,
+      preserveDrawingBuffer: true,
+      fixedSize: [1024, 1024],
+    });
+    const faceTex = new THREE.CanvasTexture(faceCanvas);
+    faceTex.colorSpace = THREE.NoColorSpace; // we un-premultiply & decode sRGB explicitly in shader (zero dark halo!)
+    faceTex.premultiplyAlpha = true;
+    faceTex.minFilter = THREE.LinearFilter;
+    faceTex.magFilter = THREE.LinearFilter;
+    faceTex.wrapS = THREE.ClampToEdgeWrapping;
+    faceTex.wrapT = THREE.ClampToEdgeWrapping;
+    faceTex.generateMipmaps = false;
+
+    // ------------------------------------------------------------------
+    // 3. Projection Uniforms & Euclid View-Angle Distortion Shader
+    // ------------------------------------------------------------------
+    const projState = {
+      scale: 0.94,
+      offsetX: 0.0,
+      offsetY: -0.024,
+      cylWrap: 0.36,
+      distortComp: 0.58,
+      selfLit: 0.42,
+    };
+
+    const projUniforms = {
+      uFaceTex: { value: faceTex },
+      uEyeCenter: { value: new THREE.Vector3(0.0, 1.2395, 0.0598) },
+      uEyeDist: { value: 0.081 },
+      uEyeFrontZ: { value: 0.0798 },
+      uEyeUV: { value: new THREE.Vector2(0.5, 0.615) },
+      uScaleUV: { value: new THREE.Vector2(4.25, 4.90) },
+      uOffsetUV: { value: new THREE.Vector2(0.0, 0.0) },
+      uCylWrap: { value: projState.cylWrap },
+      uDistortComp: { value: projState.distortComp },
+      uViewDirHead: { value: new THREE.Vector3(0, 0, 1) },
+      uFaceOpacity: { value: 1.0 },
+      uSelfLit: { value: projState.selfLit },
+    };
+
+    function patchFaceMaterial(mat) {
+      mat.roughness = 0.88;
+      mat.metalness = 0.0;
+      mat.onBeforeCompile = (shader) => {
+        Object.assign(shader.uniforms, projUniforms);
+        shader.vertexShader = shader.vertexShader
+          .replace('#include <common>', `#include <common>\nvarying vec3 vBindPos;`)
+          .replace('#include <begin_vertex>', `vBindPos = position;\n#include <begin_vertex>`);
+
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+            varying vec3 vBindPos;
+            uniform sampler2D uFaceTex;
+            uniform vec3 uEyeCenter;
+            uniform float uEyeDist;
+            uniform float uEyeFrontZ;
+            uniform vec2 uEyeUV;
+            uniform vec2 uScaleUV;
+            uniform vec2 uOffsetUV;
+            uniform float uCylWrap;
+            uniform float uDistortComp;
+            uniform vec3 uViewDirHead;
+            uniform float uFaceOpacity;
+            uniform float uSelfLit;
+            vec3 gEuclidFaceLin;
+            float gEuclidFaceAlpha;
+            vec3 gSkinBaseLin;`
+          )
+          .replace(
+            '#include <map_fragment>',
+            `#include <map_fragment>
+            gEuclidFaceLin = vec3(0.0);
+            gEuclidFaceAlpha = 0.0;
+            gSkinBaseLin = diffuseColor.rgb;
+            {
+              // Front-face hemisphere gate (prevents bleeding onto back of skull or neck)
+              float frontMask = smoothstep(0.028, 0.056, vBindPos.z);
+              if (frontMask > 0.001) {
+                vec3 pRel = vBindPos - vec3(uEyeCenter.x, uEyeCenter.y, 0.0);
+                float zSafe = max(vBindPos.z, 0.002);
+                float theta = atan(pRel.x, zSafe);
+                float rEff = max(uEyeFrontZ, 0.06);
+                // Hybrid planar + cylindrical cheek wrap so outer eye corners never squash
+                float xSurf = mix(pRel.x, rEff * theta, uCylWrap);
+
+                // Camera-angle distortion correction (Euclid / LEGO-style view compensation)
+                float yaw = clamp(atan(uViewDirHead.x, max(uViewDirHead.z, 0.05)), -1.05, 1.05);
+                float pitch = clamp(asin(clamp(uViewDirHead.y, -0.82, 0.82)), -0.75, 0.75);
+                float zDelta = vBindPos.z - uEyeFrontZ;
+                float noseParallax = zDelta * sin(yaw) * uDistortComp * 0.34;
+                float farSide = clamp(-sign(yaw) * xSurf / max(uEyeDist, 0.02), 0.0, 1.4);
+                float farComp = -sign(yaw) * abs(sin(yaw)) * uDistortComp * 0.0075 * farSide;
+                float xCorr = xSurf + noseParallax + farComp;
+                float yCorr = pRel.y + zDelta * sin(pitch) * uDistortComp * 0.24;
+
+                vec2 faceUV = vec2(
+                  uEyeUV.x + xCorr * uScaleUV.x + uOffsetUV.x,
+                  uEyeUV.y + yCorr * uScaleUV.y + uOffsetUV.y
+                );
+
+                float edgeMask =
+                  smoothstep(0.01, 0.04, faceUV.x) * (1.0 - smoothstep(0.96, 0.99, faceUV.x)) *
+                  smoothstep(0.01, 0.04, faceUV.y) * (1.0 - smoothstep(0.96, 0.99, faceUV.y));
+
+                if (edgeMask > 0.001) {
+                  vec4 fs = texture2D(uFaceTex, clamp(faceUV, 0.001, 0.999));
+                  float rawA = clamp(fs.a, 0.0, 1.0);
+                  // Un-premultiply straight color before sRGB->linear decode => ZERO dark fringe on lashes!
+                  vec3 fSrgb = rawA > 0.004 ? clamp(fs.rgb / rawA, 0.0, 1.0) : vec3(0.0);
+                  vec3 fLin = pow(fSrgb, vec3(2.2));
+                  float fa = rawA * frontMask * edgeMask * uFaceOpacity;
+                  diffuseColor.rgb = mix(diffuseColor.rgb, fLin, fa);
+                  gEuclidFaceLin = fLin;
+                  gEuclidFaceAlpha = fa;
+                }
+              }
+            }`
+          )
+          .replace(
+            '#include <emissivemap_fragment>',
+            `#include <emissivemap_fragment>
+            // Anime cel-soft face luminance floor: eliminates harsh 3D grey shadows under nose & chin
+            totalEmissiveRadiance += gSkinBaseLin * (1.0 - gEuclidFaceAlpha) * 0.34;
+            totalEmissiveRadiance += gEuclidFaceLin * gEuclidFaceAlpha * uSelfLit;`
+          );
+      };
+      mat.needsUpdate = true;
+    }
+
+    // ------------------------------------------------------------------
+    // 4. Bone Pose State (3D Skeleton Animation)
+    // ------------------------------------------------------------------
+    const bonePose = {
+      headYaw: 0,      // deg (-45..45)
+      headPitch: 0,    // deg (-28..28)
+      headRoll: 0,     // deg (-25..25)
+      bodyYaw: 0,      // deg (-25..25)
+      bodyPitch: 0,    // deg (-15..15)
+      armRaiseR: 0,    // 0..1
+      armWavePhase: 0, // -1..1
+    };
+    let modeIdle3d = true;
+    let modeWave3d = false;
+    let modeTurn3d = false;
+
+    const normBoneKey = (n) => (n || '').replace(/[.\s_-]/g, '').toLowerCase();
+    const bones = new Map();     // normKey -> THREE.Bone
+    const restQuats = new Map(); // normKey -> THREE.Quaternion
+    let headBone = null;
+    let modelRoot = null;
+    let glbMeta = null;
+    let baseScaleUV = new THREE.Vector2(4.25, 4.90);
+
+    const _qTmp = new THREE.Quaternion();
+    const _eTmp = new THREE.Euler(0, 0, 0, 'YXZ');
+    const _mInv = new THREE.Matrix4();
+    const _vCamLocal = new THREE.Vector3();
+    const _vHeadCenter = new THREE.Vector3(0, 0.10, 0);
+
+    function setBoneDelta(name, rxDeg, ryDeg, rzDeg, preMultiply = false) {
+      const k = normBoneKey(name);
+      const b = bones.get(k);
+      const rq = restQuats.get(k);
+      if (!b || !rq) return;
+      _eTmp.set(
+        THREE.MathUtils.degToRad(rxDeg),
+        THREE.MathUtils.degToRad(ryDeg),
+        THREE.MathUtils.degToRad(rzDeg),
+        'YXZ'
+      );
+      _qTmp.setFromEuler(_eTmp);
+      if (preMultiply) {
+        b.quaternion.copy(_qTmp).multiply(rq);
+      } else {
+        b.quaternion.copy(rq).multiply(_qTmp);
+      }
+    }
+
+    function apply3DBones(timeSec, trackData) {
+      if (!modelRoot) return;
+
+      let hYaw = bonePose.headYaw;
+      let hPitch = bonePose.headPitch;
+      let hRoll = bonePose.headRoll;
+      let bYaw = bonePose.bodyYaw;
+      let bPitch = bonePose.bodyPitch;
+      let bRoll = 0;
+      let armR = bonePose.armRaiseR;
+      let wave = bonePose.armWavePhase;
+
+      if (trackData) {
+        hYaw += (trackData.ParamAngleX ?? 0) * 1.15;
+        hPitch += -(trackData.ParamAngleY ?? 0) * 0.95;
+        hRoll += -(trackData.ParamAngleZ ?? 0) * 0.90;
+        bYaw += (trackData.ParamBodyAngleX ?? 0) * 0.95;
+      } else if (modeTurn3d) {
+        hYaw += Math.sin(timeSec * 1.1) * 34;
+        hPitch += Math.sin(timeSec * 0.7) * 12;
+        hRoll += Math.sin(timeSec * 0.55) * 8;
+        bYaw += Math.sin(timeSec * 1.1 - 0.35) * 12;
+      } else if (modeIdle3d) {
+        hYaw += Math.sin(timeSec * 0.65) * 3.5;
+        hPitch += Math.sin(timeSec * 1.15) * 1.8;
+        hRoll += Math.sin(timeSec * 0.45) * 2.0;
+        bPitch += Math.sin(timeSec * 1.45) * 1.2;
+        bRoll += Math.sin(timeSec * 0.52) * 0.9;
+      }
+
+      if (modeWave3d) {
+        armR = Math.max(armR, 1.0);
+        wave = Math.sin(timeSec * 5.2);
+      }
+
+      setBoneDelta('Torso', bPitch, bYaw, bRoll, false);
+      setBoneDelta('Head', hPitch, hYaw, hRoll, false);
+
+      // Right arm raise + wave (UpperArm.R sits on -X; negative Torso-Z lifts arm outward & upward!)
+      const lift = armR;
+      const idleSwing = modeIdle3d ? Math.sin(timeSec * 1.45) * 2.0 : 0;
+      setBoneDelta('UpperArm.R', lift * 22 + idleSwing, -lift * 12, -lift * 122 - wave * lift * 10, true);
+      setBoneDelta('Forearm.R', lift * 12, 0, lift * 38 + wave * lift * 22, false);
+      setBoneDelta('Hand.R', 0, 0, wave * lift * 14, false);
+
+      // Left arm gentle counter-balance
+      setBoneDelta('UpperArm.L', -idleSwing, 0, 4 + lift * 6, true);
+      setBoneDelta('Forearm.L', 4, 0, -4, false);
+    }
+
+    // ------------------------------------------------------------------
+    // 5. Calibration & Load Both 2D Face Puppet + Faceless 3D GLB
+    // ------------------------------------------------------------------
+    function calibrateProjection() {
+      const fp = face2d.model?.metadata?.face_projection;
+      const lm = glbMeta?.landmarks;
+      if (fp && fp.crop_rect) {
+        face2d.cropRect = fp.crop_rect;
+      }
+      if (fp && lm) {
+        const eyeU = fp.eye_uv[0];
+        const eyeVTex = 1.0 - fp.eye_uv[1]; // Three.js CanvasTexture flipY = true
+        const mouthVTex = 1.0 - fp.mouth_uv[1];
+        const eyeDistUV = fp.eye_distance_uv;
+        const eyeToMouthUV = Math.max(eyeVTex - mouthVTex, 0.08);
+
+        const eyeCenter3 = lm.eye_center || [0, 1.2395, 0.0598];
+        const mouthCenter3 = lm.mouth_center || [0, 1.1873, 0.0785];
+        const eyeDist3 = Math.max(lm.eye_distance || 0.081, 0.02);
+        const eyeToMouth3 = Math.max(eyeCenter3[1] - mouthCenter3[1], 0.02);
+
+        projUniforms.uEyeCenter.value.set(eyeCenter3[0], eyeCenter3[1], eyeCenter3[2]);
+        projUniforms.uEyeDist.value = eyeDist3;
+        projUniforms.uEyeFrontZ.value = lm.eye_front_z || 0.0798;
+        projUniforms.uEyeUV.value.set(eyeU, eyeVTex);
+
+        // Compute cylindrical-matched scale X & exact eye-to-mouth scale Y
+        const sx = eyeDistUV / eyeDist3;
+        const sy = eyeToMouthUV / eyeToMouth3;
+        baseScaleUV.set(sx, sy);
+        updateProjectionUniforms();
+
+        // Update head-local reference center for view-direction calculation
+        const hb = glbMeta.head_bone_pos || [0, 1.14, 0];
+        _vHeadCenter.set(eyeCenter3[0] - hb[0], eyeCenter3[1] - hb[1], eyeCenter3[2] - hb[2]);
+      }
+    }
+
+    function updateProjectionUniforms() {
+      // Larger projState.scale => bigger 2D features on 3D face => smaller UV step per meter
+      const invS = 1.0 / Math.max(projState.scale, 0.4);
+      projUniforms.uScaleUV.value.set(baseScaleUV.x * invS, baseScaleUV.y * invS);
+      projUniforms.uOffsetUV.value.set(-projState.offsetX, -projState.offsetY);
+      projUniforms.uCylWrap.value = projState.cylWrap;
+      projUniforms.uDistortComp.value = projState.distortComp;
+      projUniforms.uSelfLit.value = projState.selfLit;
+    }
+
+    // ------------------------------------------------------------------
+    // 6. Camera Presets & UI Builder
+    // ------------------------------------------------------------------
+    const CAM_PRESETS = {
+      front:   { pos: [0.00, 1.24, 0.62], target: [0.00, 1.22, 0.00] },
+      left34:  { pos: [-0.36, 1.25, 0.50], target: [0.00, 1.22, 0.00] },
+      right34: { pos: [0.36, 1.25, 0.50], target: [0.00, 1.22, 0.00] },
+      full:    { pos: [0.00, 0.88, 2.75], target: [0.00, 0.78, 0.00] },
+      back:    { pos: [0.00, 1.24, -0.78], target: [0.00, 1.20, 0.00] },
+      high:    { pos: [0.00, 1.62, 0.56], target: [0.00, 1.20, 0.00] },
+    };
+
+    function applyCameraPreset(key) {
+      const p = CAM_PRESETS[key];
+      if (!p) return;
+      camera.position.set(...p.pos);
+      controls.target.set(...p.target);
+      controls.update();
+      document.querySelectorAll('#camPresets button').forEach((b) => {
+        b.classList.toggle('active', b.dataset.cam === key);
+      });
+    }
+
+    document.querySelectorAll('#camPresets button').forEach((btn) => {
+      btn.addEventListener('click', () => applyCameraPreset(btn.dataset.cam));
+    });
+
+    function addSlider(container, label, min, max, step, val, onChange) {
+      const row = document.createElement('div');
+      row.className = 'slider-row';
+      const lab = document.createElement('label');
+      lab.textContent = label;
+      const inp = document.createElement('input');
+      inp.type = 'range'; inp.min = min; inp.max = max; inp.step = step; inp.value = val;
+      const sp = document.createElement('span');
+      const fmt = (v) => (Math.abs(step) >= 1 ? String(Math.round(v)) : Number(v).toFixed(2));
+      sp.textContent = fmt(val);
+      inp.addEventListener('input', () => {
+        const nv = parseFloat(inp.value);
+        sp.textContent = fmt(nv);
+        onChange(nv);
+      });
+      row.append(lab, inp, sp);
+      container.appendChild(row);
+      return {
+        set(v) { inp.value = v; sp.textContent = fmt(v); },
+      };
+    }
+
+    const boneSliderCtrls = {};
+    const boneBox = document.getElementById('boneSliders');
+    [
+      ['headYaw', '头部左右转', -45, 45, 1, 0],
+      ['headPitch', '头部俯仰', -28, 28, 1, 0],
+      ['headRoll', '头部歪头', -25, 25, 1, 0],
+      ['bodyYaw', '身体左右转', -25, 25, 1, 0],
+      ['armRaiseR', '3D 右手抬起', 0, 1, 0.02, 0],
+    ].forEach(([k, label, mn, mx, st, def]) => {
+      boneSliderCtrls[k] = addSlider(boneBox, label, mn, mx, st, def, (v) => { bonePose[k] = v; });
+    });
+
+    const faceSliderCtrls = {};
+    const faceBox = document.getElementById('faceSliders');
+    const FACE_SLIDER_DEFS = [
+      ['ParamEyeLOpen', '左眼开合', 0, 1, 0.02, 1],
+      ['ParamEyeROpen', '右眼开合', 0, 1, 0.02, 1],
+      ['ParamEyeLSmile', '左眼笑眼', 0, 1, 0.02, 0],
+      ['ParamEyeRSmile', '右眼笑眼', 0, 1, 0.02, 0],
+      ['ParamEyeBallX', '视线左右', -1, 1, 0.02, 0],
+      ['ParamEyeBallY', '视线上下', -1, 1, 0.02, 0],
+      ['ParamMouthOpenY', '张嘴幅度', 0, 1, 0.02, 0],
+      ['ParamMouthForm', '嘴角笑/撇', -1, 1, 0.02, 0],
+      ['ParamCheek', '脸红腮红', 0, 1, 0.02, 0],
+    ];
+    FACE_SLIDER_DEFS.forEach(([pid, label, mn, mx, st, def]) => {
+      faceSliderCtrls[pid] = addSlider(faceBox, label, mn, mx, st, def, (v) => {
+        face2d.setParam(pid, v, { manual: true });
+      });
+    });
+
+    const projBox = document.getElementById('projSliders');
+    const projCtrls = {
+      scale: addSlider(projBox, '五官缩放', 0.70, 1.35, 0.01, projState.scale, (v) => { projState.scale = v; updateProjectionUniforms(); }),
+      offsetY: addSlider(projBox, '垂直微调', -0.12, 0.12, 0.005, projState.offsetY, (v) => { projState.offsetY = v; updateProjectionUniforms(); }),
+      offsetX: addSlider(projBox, '水平微调', -0.10, 0.10, 0.005, projState.offsetX, (v) => { projState.offsetX = v; updateProjectionUniforms(); }),
+      cylWrap: addSlider(projBox, '曲面包覆度', 0.0, 1.0, 0.02, projState.cylWrap, (v) => { projState.cylWrap = v; updateProjectionUniforms(); }),
+      distortComp: addSlider(projBox, '视角畸变校正', 0.0, 1.2, 0.02, projState.distortComp, (v) => { projState.distortComp = v; updateProjectionUniforms(); }),
+      selfLit: addSlider(projBox, '2D赛璐璐自亮', 0.0, 0.6, 0.02, projState.selfLit, (v) => { projState.selfLit = v; updateProjectionUniforms(); }),
+    };
+
+    const btnIdle3d = document.getElementById('btnIdle3d');
+    const btnWave3d = document.getElementById('btnWave3d');
+    const btnTurn3d = document.getElementById('btnTurn3d');
+    btnIdle3d.addEventListener('click', () => {
+      modeIdle3d = !modeIdle3d;
+      btnIdle3d.classList.toggle('active', modeIdle3d);
+    });
+    btnWave3d.addEventListener('click', () => {
+      modeWave3d = !modeWave3d;
+      btnWave3d.classList.toggle('active', modeWave3d);
+    });
+    btnTurn3d.addEventListener('click', () => {
+      modeTurn3d = !modeTurn3d;
+      btnTurn3d.classList.toggle('active', modeTurn3d);
+    });
+
+    const btnPip = document.getElementById('btnPip');
+    btnPip.addEventListener('click', () => {
+      pipWrap.classList.toggle('hidden');
+      btnPip.classList.toggle('active', !pipWrap.classList.contains('hidden'));
+    });
+
+    document.getElementById('btnReset').addEventListener('click', () => {
+      face2d.resetAllParams();
+      for (const [pid, , , , , def] of FACE_SLIDER_DEFS) faceSliderCtrls[pid].set(def);
+      for (const k of Object.keys(bonePose)) {
+        bonePose[k] = 0;
+        if (boneSliderCtrls[k]) boneSliderCtrls[k].set(0);
+      }
+      modeWave3d = false; btnWave3d.classList.remove('active');
+      modeTurn3d = false; btnTurn3d.classList.remove('active');
+      modeIdle3d = true; btnIdle3d.classList.add('active');
+      document.querySelectorAll('#exprGrid button').forEach((b) => b.classList.remove('active'));
+      applyCameraPreset('front');
+    });
+
+    // Webcam tracker
+    const tracker = new WebcamFaceTracker();
+    const btnCam = document.getElementById('btnCam');
+    btnCam.addEventListener('click', async () => {
+      if (tracker.active) {
+        tracker.stop();
+        camVideo.style.display = 'none';
+        btnCam.textContent = '开启 60fps 实时面捕';
+        btnCam.className = 'primary';
+      } else {
+        try {
+          btnCam.textContent = '正在加载 MediaPipe...';
+          await tracker.start(camVideo);
+          camVideo.style.display = 'block';
+          btnCam.textContent = '停止面捕';
+          btnCam.className = 'danger';
+        } catch (err) {
+          alert(`摄像头启动失败：${err.message}`);
+          btnCam.textContent = '开启 60fps 实时面捕';
+          btnCam.className = 'primary';
+        }
+      }
+    });
+
+    // ------------------------------------------------------------------
+    // 7. Boot Everything
+    // ------------------------------------------------------------------
+    let loadedOk = false;
+    async function init() {
+      try {
+        statusEl.textContent = '正在加载 2D 五官模型...';
+        await face2d.load(faceUrl);
+
+        // Populate expression buttons (only face-relevant expressions)
+        const exprGrid = document.getElementById('exprGrid');
+        const labels = face2d.model?.metadata?.expression_labels_cn || {};
+        const showExprs = [
+          'Neutral', 'GentleSmile', 'BigHappySmile', 'ShyBlush',
+          'WinkLeft', 'WinkRight', 'Surprised', 'Pout',
+          'Worried', 'Angry', 'Sleepy', 'Smug', 'Curious',
+        ].filter((e) => face2d.model?.expressions?.[e]);
+
+        for (const ename of showExprs) {
+          const btn = document.createElement('button');
+          btn.textContent = labels[ename] || ename;
+          btn.dataset.expr = ename;
+          btn.addEventListener('click', () => {
+            if (ename === 'Neutral') {
+              face2d.clearExpressions();
+              exprGrid.querySelectorAll('button').forEach((b) => b.classList.remove('active'));
+              return;
+            }
+            const next = !face2d.activeExpressions.has(ename);
+            face2d.clearExpressions();
+            exprGrid.querySelectorAll('button').forEach((b) => b.classList.remove('active'));
+            if (next) {
+              face2d.setExpression(ename, true);
+              btn.classList.add('active');
+            }
+          });
+          exprGrid.appendChild(btn);
+        }
+
+        statusEl.textContent = '正在加载 3D 无脸素体与校准参数...';
+        try {
+          const mr = await fetch(metaUrl);
+          if (mr.ok) glbMeta = await mr.json();
+        } catch (_) {}
+
+        const loader = new GLTFLoader();
+        const gltf = await loader.loadAsync(glbUrl);
+        modelRoot = gltf.scene;
+        scene.add(modelRoot);
+
+        let patchedCount = 0;
+        const faceMeshHint = (glbMeta?.face_mesh_name || 'face.continuous').toLowerCase();
+        const faceMatHint = (glbMeta?.face_material_name || 'face.portrait').toLowerCase();
+
+        modelRoot.traverse((obj) => {
+          if (obj.isBone) {
+            const k = normBoneKey(obj.name);
+            bones.set(k, obj);
+            restQuats.set(k, obj.quaternion.clone());
+            if (k.includes('head') && !headBone) headBone = obj;
+          }
+          if (obj.isMesh) {
+            const nameLow = (obj.name || '').toLowerCase();
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            for (const m of mats) {
+              if (!m) continue;
+              const mLow = (m.name || '').toLowerCase();
+              const isFace =
+                nameLow.includes('face.continuous') ||
+                nameLow.includes(faceMeshHint) ||
+                mLow.includes(faceMatHint) ||
+                mLow.includes('face_skin') ||
+                mLow.includes('skin_face');
+              if (isFace) {
+                patchFaceMaterial(m);
+                patchedCount++;
+              }
+            }
+          }
+        });
+
+        calibrateProjection();
+        loadedOk = true;
+        statusEl.textContent = `就绪 · 3D素体 (${bones.size}骨) + 2D五官 (${face2d.meshes.length}层) · 投影面片×${patchedCount}`;
+      } catch (err) {
+        console.error(err);
+        statusEl.textContent = `加载失败: ${err.message}`;
+      }
+    }
+
+    function onResize() {
+      const w = glCanvas.clientWidth || window.innerWidth;
+      const h = glCanvas.clientHeight || window.innerHeight;
+      camera.aspect = w / Math.max(h, 1);
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h, false);
+    }
+    window.addEventListener('resize', onResize);
+    onResize();
+
+    let lastT = performance.now();
+    let frameAcc = 0, fpsTimer = 0;
+
+    function tick(now) {
+      requestAnimationFrame(tick);
+      const dt = Math.min((now - lastT) / 1000, 0.05);
+      lastT = now;
+      frameAcc++;
+      fpsTimer += dt;
+      if (fpsTimer >= 0.5) {
+        fpsEl.textContent = `${Math.round(frameAcc / fpsTimer)} FPS`;
+        frameAcc = 0; fpsTimer = 0;
+      }
+
+      const track = tracker.poll();
+
+      // Step 2D face engine (keep 2D head-turn zeroed so 3D Head bone owns all 3D rotation!)
+      if (face2d.model) {
+        const faceOverrides = track ? { ...track } : {};
+        faceOverrides.ParamAngleX = 0;
+        faceOverrides.ParamAngleY = 0;
+        faceOverrides.ParamAngleZ = 0;
+        faceOverrides.ParamBodyAngleX = 0;
+        faceOverrides.ParamBodyAngleY = 0;
+        faceOverrides.ParamBodyAngleZ = 0;
+        face2d.step(dt, faceOverrides);
+        face2d.render();
+        faceTex.needsUpdate = true;
+      }
+
+      // Step 3D skeleton & update head-local camera view vector for Euclid distortion correction
+      apply3DBones(now / 1000, track);
+      if (modelRoot) {
+        modelRoot.updateMatrixWorld(true);
+        if (headBone) {
+          _mInv.copy(headBone.matrixWorld).invert();
+          _vCamLocal.copy(camera.position).applyMatrix4(_mInv).sub(_vHeadCenter).normalize();
+          projUniforms.uViewDirHead.value.copy(_vCamLocal);
+        }
+      }
+
+      controls.update();
+      renderer.render(scene, camera);
+    }
+
+    // Verification & scripting handle
+    window.__euclid3d = {
+      isReady: () => loadedOk,
+      setCameraPreset: (k) => applyCameraPreset(k),
+      setPose: (patch) => {
+        modeIdle3d = false;
+        modeWave3d = false;
+        modeTurn3d = false;
+        Object.assign(bonePose, patch);
+      },
+      setExpression: (name) => {
+        face2d.clearExpressions();
+        if (name && name !== 'Neutral') face2d.setExpression(name, true);
+      },
+      setFaceParam: (pid, val) => face2d.setParam(pid, val, { manual: true }),
+      setProj: (patch) => { Object.assign(projState, patch); updateProjectionUniforms(); },
+      setPipVisible: (vis) => pipWrap.classList.toggle('hidden', !vis),
+      getStatus: () => ({
+        ready: loadedOk,
+        bones: bones.size,
+        faceLayers: face2d.meshes.length,
+        status: statusEl.textContent,
+      }),
+    };
+
+    init();
+    requestAnimationFrame(tick);
+  </script>
+</body>
+</html>

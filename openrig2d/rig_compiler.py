@@ -1748,6 +1748,86 @@ def _atomic_publish(staging_dir: Path, output_dir: Path, files_to_publish: Seque
         tmp.replace(dst)
 
 
+def _is_face_only_layer(layer_id: str) -> bool:
+    """Return True if a layer is a 2D facial-feature decal (eyes, brows, mouth, blush)."""
+    low = layer_id.lower()
+    exclude = ("lid_skin", "hair", "ear", "neck", "face_base", "faceskin", "head_base", "nose", "shadow", "body", "arm", "leg", "skirt", "shirt", "outfit", "ribbon", "bow", "glass", "cat")
+    if any(tok in low for tok in exclude):
+        return False
+    include = ("eye", "brow", "mouth", "lip", "blush", "cheek", "pupil", "iris", "lash", "sclera", "tongue", "teeth", "tear")
+    return any(tok in low for tok in include)
+
+
+def _compute_face_projection_meta(meshes: Sequence[ArtMesh], cw: float, ch: float) -> Dict[str, Any]:
+    """Compute exact 2D eye/brow/mouth landmarks & square crop_rect for 2D-on-3D face projection."""
+    left_eyes, right_eyes, mouths, brows, all_pts = [], [], [], [], []
+    for m in meshes:
+        pts = np.asarray(m.positions_canvas, dtype=np.float64).reshape(-1, 2)
+        if len(pts) == 0:
+            continue
+        all_pts.append(pts)
+        low = m.id.lower()
+        cx = float((pts[:, 0].min() + pts[:, 0].max()) * 0.5)
+        cy = float((pts[:, 1].min() + pts[:, 1].max()) * 0.5)
+        if ("white" in low or "iris" in low or "sclera" in low) and "eye" in low:
+            if "left" in low or "_l" in low or cx < cw * 0.5:
+                left_eyes.append((cx, cy))
+            else:
+                right_eyes.append((cx, cy))
+        elif "mouth" in low or "lip" in low:
+            mouths.append((cx, cy))
+        elif "brow" in low:
+            brows.append((cx, cy))
+
+    if left_eyes and right_eyes:
+        lx = float(np.mean([p[0] for p in left_eyes]))
+        ly = float(np.mean([p[1] for p in left_eyes]))
+        rx = float(np.mean([p[0] for p in right_eyes]))
+        ry = float(np.mean([p[1] for p in right_eyes]))
+        eye_cx = (lx + rx) * 0.5
+        eye_cy = (ly + ry) * 0.5
+        eye_dist = max(abs(rx - lx), 20.0)
+    elif all_pts:
+        cat = np.vstack(all_pts)
+        eye_cx = float((cat[:, 0].min() + cat[:, 0].max()) * 0.5)
+        eye_cy = float(cat[:, 1].min() + (cat[:, 1].max() - cat[:, 1].min()) * 0.42)
+        eye_dist = max(float((cat[:, 0].max() - cat[:, 0].min()) * 0.55), 20.0)
+    else:
+        eye_cx, eye_cy, eye_dist = cw * 0.5, ch * 0.25, cw * 0.08
+
+    if mouths:
+        mouth_cx = float(np.mean([p[0] for p in mouths]))
+        mouth_cy = float(np.mean([p[1] for p in mouths]))
+    else:
+        mouth_cx, mouth_cy = eye_cx, eye_cy + eye_dist * 0.65
+
+    brow_y = float(np.mean([p[1] for p in brows])) if brows else (eye_cy - eye_dist * 0.40)
+
+    # Square crop centered horizontally on eyes, vertically midway between eyes and mouth
+    crop_cy = eye_cy * 0.55 + mouth_cy * 0.45
+    half_side = max(eye_dist * 1.45, abs(mouth_cy - brow_y) * 1.15)
+    if all_pts:
+        cat = np.vstack(all_pts)
+        need_x = max(abs(cat[:, 0].min() - eye_cx), abs(cat[:, 0].max() - eye_cx)) * 1.18
+        need_y = max(abs(cat[:, 1].min() - crop_cy), abs(cat[:, 1].max() - crop_cy)) * 1.18
+        half_side = max(half_side, need_x, need_y)
+
+    x0 = eye_cx - half_side
+    y0 = crop_cy - half_side
+    side = half_side * 2.0
+    return {
+        "mode": "face-only",
+        "crop_rect": [round(x0, 2), round(y0, 2), round(side, 2), round(side, 2)],
+        "eye_center_px": [round(eye_cx, 2), round(eye_cy, 2)],
+        "eye_distance_px": round(eye_dist, 2),
+        "mouth_center_px": [round(mouth_cx, 2), round(mouth_cy, 2)],
+        "brow_y_px": round(brow_y, 2),
+        "eye_uv": [round((eye_cx - x0) / side, 5), round((eye_cy - y0) / side, 5)],
+        "mouth_uv": [round((mouth_cx - x0) / side, 5), round((mouth_cy - y0) / side, 5)],
+        "eye_distance_uv": round(eye_dist / side, 5),
+    }
+
+
 def compile_puppet(
     layers_dir: Path,
     output_dir: Path,
@@ -1756,6 +1836,7 @@ def compile_puppet(
     mode: str = "full",
     atlas_size: int = 4096,
     skip_qa: bool = False,
+    face_only: bool = False,
 ) -> Dict[str, Any]:
     """Compile a character's layer directory into an OpenRig2D `.op2d` bundle.
 
@@ -1829,12 +1910,19 @@ def compile_puppet(
         else:
             actual_mode = "full_escalated_from_textures"
 
-    # Load all RGBA PNGs once
+    # Load RGBA PNGs (filter to facial features only when face_only=True)
     rgba_by_id: Dict[str, np.ndarray] = {}
     meta_by_id: Dict[str, Dict[str, Any]] = {}
     tri_layers: List[TriangulatedLayer] = []
 
-    for rec in manifest["layers"]:
+    layer_records = manifest["layers"]
+    if face_only:
+        layer_records = [rec for rec in layer_records if _is_face_only_layer(rec["id"])]
+        if not layer_records:
+            raise RuntimeError("face_only=True matched 0 facial feature layers in manifest.json")
+        atlas_size = min(atlas_size, 1024)
+
+    for rec in layer_records:
         lid = rec["id"]
         rgba = load_rgba(layers_dir / rec["path"])
         rgba_by_id[lid] = rgba
@@ -1900,16 +1988,19 @@ def compile_puppet(
                 skin_weights=sb[1] if sb is not None else None,
             )
             _apply_mesh_bindings(am, meta_by_id[lyr.id], cfg, skull, present_ids)
+            if am.clip_mask and am.clip_mask not in present_ids:
+                am.clip_mask = None
             meshes.append(am)
 
-        physics = build_physics_chains()
+        physics = [] if face_only else build_physics_chains()
         expressions = build_expressions(cfg)
         motions = build_motions()
 
         cw = float(manifest["canvas"]["width"])
         ch = float(manifest["canvas"]["height"])
+        face_proj = _compute_face_projection_meta(meshes, cw, ch) if face_only else None
         model = PuppetModel(
-            name=char_name,
+            name=f"{char_name}_FaceOnly" if face_only else char_name,
             canvas_width=cw,
             canvas_height=ch,
             atlases=["atlas_0.png"],
@@ -1922,6 +2013,8 @@ def compile_puppet(
             metadata={
                 "generator": "OpenRig2D",
                 "license": "GPL-3.0-only",
+                "face_only": face_only,
+                **({"face_projection": face_proj} if face_proj else {}),
                 "atlas_size": atlas_size,
                 "atlas_scale": atlas_scale,
                 "min_uv_tile_px": min_uv_px,

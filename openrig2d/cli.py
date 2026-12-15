@@ -19,6 +19,7 @@ import sys
 import webbrowser
 from pathlib import Path
 
+from .glb_faceless import strip_face_features_glb
 from .inochi_exporter import export_inochi2d
 from .rig_compiler import compile_puppet
 from .runtime_eval import render_diagnostic_sheet, render_showcase_video
@@ -26,10 +27,12 @@ from .synthetic_sample import generate_synthetic_demo
 from .transition_builder import export_transition_keyframes, import_transition_video, synthesize_preview_transition
 
 
-def _serve_web_player(model_dir: Path, port: int, open_browser: bool):
+def _serve_web_player(model_dir: Path, port: int, open_browser: bool, model3d_path: Path | None = None):
     repo_root = Path(__file__).resolve().parent.parent
     web_dir = repo_root / "web_player"
     model_dir = model_dir.resolve()
+    model3d_dir = model3d_path.resolve().parent if model3d_path else None
+    model3d_name = model3d_path.name if model3d_path else None
 
     class DualRootHandler(http.server.SimpleHTTPRequestHandler):
         def translate_path(self, path: str) -> str:
@@ -37,6 +40,9 @@ def _serve_web_player(model_dir: Path, port: int, open_browser: bool):
             if clean.startswith("/model/"):
                 rel = clean[len("/model/") :].lstrip("/")
                 return str(model_dir / rel)
+            if model3d_dir and clean.startswith("/model3d/"):
+                rel = clean[len("/model3d/") :].lstrip("/")
+                return str(model3d_dir / rel)
             rel = clean.lstrip("/") or "index.html"
             return str(web_dir / rel)
 
@@ -45,10 +51,18 @@ def _serve_web_player(model_dir: Path, port: int, open_browser: bool):
             self.send_header("Access-Control-Allow-Origin", "*")
             super().end_headers()
 
-    url = f"http://127.0.0.1:{port}/?model=/model/puppet.json"
-    obs_url = f"http://127.0.0.1:{port}/?model=/model/puppet.json&obs=1"
-    print(f"[OpenRig2D] Serving WebGL2 Puppet Player at: {url}")
-    print(f"[OpenRig2D] OBS / LiveHime Transparent URL:  {obs_url}")
+    if model3d_name:
+        meta_file = model3d_path.with_suffix(".meta.json")
+        meta_q = f"&meta=/model3d/{meta_file.name}" if meta_file.is_file() else ""
+        url = f"http://127.0.0.1:{port}/euclid3d.html?face=/model/puppet.json&glb=/model3d/{model3d_name}{meta_q}"
+        obs_url = f"{url}&obs=1"
+        print(f"[OpenRig2D] Serving Euclid-3D (3D Body + 2D Face Projection) at: {url}")
+        print(f"[OpenRig2D] OBS / LiveHime Transparent URL:                      {obs_url}")
+    else:
+        url = f"http://127.0.0.1:{port}/?model=/model/puppet.json"
+        obs_url = f"http://127.0.0.1:{port}/?model=/model/puppet.json&obs=1"
+        print(f"[OpenRig2D] Serving WebGL2 Puppet Player at: {url}")
+        print(f"[OpenRig2D] OBS / LiveHime Transparent URL:  {obs_url}")
     print("[OpenRig2D] Press Ctrl+C to stop.")
     if open_browser:
         try:
@@ -77,6 +91,12 @@ def main(argv: list[str] | None = None) -> int:
     p_build.add_argument("--mode", choices=["qa", "expressions", "textures", "rig", "full"], default="full")
     p_build.add_argument("--atlas-size", type=int, default=4096)
     p_build.add_argument("--skip-qa", action="store_true", help="Skip pixel QA errors (not recommended)")
+    p_build.add_argument("--face-only", action="store_true", help="Compile ONLY 2D facial features (eyes/brows/mouth/blush) for 3D Euclid projection")
+
+    p_sf3d = sub.add_parser("strip-face-3d", help="Strip 3D eyes/brows/mouth from a GLB to create a faceless 3D body + calibration meta.")
+    p_sf3d.add_argument("--glb", type=Path, required=True, help="Source rigged GLB character path")
+    p_sf3d.add_argument("--out", type=Path, required=True, help="Output faceless GLB path")
+    p_sf3d.add_argument("--meta", type=Path, default=None, help="Optional calibration meta.json output path")
 
     p_inx = sub.add_parser("export-inx", help="Export compiled .op2d puppet to Inochi2D .inx / .inp binary.")
     p_inx.add_argument("--model", type=Path, required=True, help="Compiled .op2d directory")
@@ -97,7 +117,8 @@ def main(argv: list[str] | None = None) -> int:
     p_vid.add_argument("--fps", type=int, default=60)
 
     p_srv = sub.add_parser("serve", help="Start local WebGL2 Player + MediaPipe Webcam + OBS Browser Source server.")
-    p_srv.add_argument("--model", type=Path, required=True, help="Compiled .op2d directory")
+    p_srv.add_argument("--model", type=Path, required=True, help="Compiled .op2d directory (full 2D or --face-only)")
+    p_srv.add_argument("--model3d", type=Path, default=None, help="Optional faceless 3D .glb for Euclid-3D 2D-on-3D face projection mode")
     p_srv.add_argument("--port", type=int, default=8765)
     p_srv.add_argument("--no-open", action="store_true", help="Do not auto-open browser")
 
@@ -151,8 +172,14 @@ def main(argv: list[str] | None = None) -> int:
             mode=args.mode,
             atlas_size=args.atlas_size,
             skip_qa=args.skip_qa,
+            face_only=args.face_only,
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.cmd == "strip-face-3d":
+        meta = strip_face_features_glb(args.glb, args.out, meta_out=args.meta)
+        print(json.dumps(meta, ensure_ascii=False, indent=2))
         return 0
 
     if args.cmd == "export-inx":
@@ -178,7 +205,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "serve":
-        _serve_web_player(args.model, args.port, open_browser=not args.no_open)
+        _serve_web_player(args.model, args.port, open_browser=not args.no_open, model3d_path=args.model3d)
         return 0
 
     if args.cmd == "export-keyframes":
