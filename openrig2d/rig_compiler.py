@@ -1965,6 +1965,24 @@ def compile_puppet(
         # Full rig compile
         present_ids = {l.id for l in tri_layers}
         skull = VolumetricSkull3D(cfg)
+        # Auto-calibrate eye orbit centers from actual eye layers whenever not explicitly set in config
+        # (prevents eyes from jumping toward legacy 1x default Y=291 during blinks on 2x/custom canvases!)
+        sk_cfg_raw = cfg.get("skull", {})
+        by_id_tri = {l.id: l for l in tri_layers}
+        for attr, key, candidates in (
+            ("orbit_left", "orbit_left", ("eye_screen_left_iris", "eye_screen_left_white_complete", "eye_screen_left_lash_upper")),
+            ("orbit_right", "orbit_right", ("eye_screen_right_iris", "eye_screen_right_white_complete", "eye_screen_right_lash_upper")),
+        ):
+            if key not in sk_cfg_raw:
+                for cid in candidates:
+                    if cid in by_id_tri:
+                        l0 = by_id_tri[cid]
+                        r0 = l0.rect
+                        # Blink hinge sits slightly below geometric center (top + 0.58 * height) for natural downward lid drop
+                        rx = float(r0["left"] + 0.50 * r0["width"]) if isinstance(r0, dict) else float(r0[0] + 0.50 * r0[2])
+                        ry = float(r0["top"] + 0.58 * r0["height"]) if isinstance(r0, dict) else float(r0[1] + 0.58 * r0[3])
+                        setattr(skull, attr, (rx, ry))
+                        break
         params = build_standard_parameters(cfg, present_ids)
         deformers, layer_parent, layer_skin_bindings = _build_deformer_tree(
             tri_layers, cfg, skull, manifest.get("raised_arm_joints_1x")
