@@ -520,6 +520,7 @@
       const isHairMesh = !!cfg.isHair;
       const isEyeMesh = !!cfg.isEye;
       const isSkinMesh = !!cfg.isSkin;
+      const isGoldMesh = !!cfg.isGold;
       const isEmissiveMesh = !!cfg.isEmissive;
       const hairYMin = cfg.hairYMin ?? 0.76;
       const hairYMax = cfg.hairYMax ?? 1.02;
@@ -532,7 +533,11 @@
         return;
       }
 
-      // Kill ALL plastic/ceramic PBR specular glare (zero oil shine on skin, thighs, hair!)
+      // Preserve Tripo PBR metalnessMap for stylized anime metallic gold gleam (NEVER oil-shine on skin/cloth!)
+      const pbrMetalTex = (!isSkinMesh && !isEyeMesh) ? (mat.metalnessMap || null) : null;
+      const useGoldSheen = isGoldMesh || !!pbrMetalTex;
+
+      // Kill ALL plastic/ceramic PBR specular glare (we compute our own crisp anime gold gleam in GLSL!)
       mat.roughness = 1.0;
       mat.metalness = 0.0;
       mat.roughnessMap = null;
@@ -544,12 +549,15 @@
         shader.uniforms.uIsHair = { value: isHairMesh ? 1.0 : 0.0 };
         shader.uniforms.uIsEye = { value: isEyeMesh ? 1.0 : 0.0 };
         shader.uniforms.uIsSkin = { value: isSkinMesh ? 1.0 : 0.0 };
+        shader.uniforms.uIsGold = { value: isGoldMesh ? 1.0 : 0.0 };
+        shader.uniforms.uHasMetalTex = { value: pbrMetalTex ? 1.0 : 0.0 };
+        shader.uniforms.uMetalTex = { value: pbrMetalTex || faceSdfTex };
         shader.uniforms.uHairYRange = { value: new THREE.Vector2(hairYMin, hairYMax) };
         shader.vertexShader = shader.vertexShader
-          .replace('#include <common>', `#include <common>\nvarying vec3 vWorldNormalHsr;\nvarying vec3 vWorldPosHsr;\nvarying vec3 vBindPosHsr;`)
+          .replace('#include <common>', `#include <common>\nvarying vec3 vWorldNormalHsr;\nvarying vec3 vWorldPosHsr;\nvarying vec3 vBindPosHsr;\nvarying vec2 vHsrUv;`)
           .replace(
             '#include <begin_vertex>',
-            `vBindPosHsr = position;\n#include <begin_vertex>`
+            `vBindPosHsr = position;\n#ifdef USE_UV\nvHsrUv = uv;\n#else\nvHsrUv = vec2(0.0);\n#endif\n#include <begin_vertex>`
           )
           .replace(
             '#include <worldpos_vertex>',
@@ -566,10 +574,14 @@
             uniform float uIsHair;
             uniform float uIsEye;
             uniform float uIsSkin;
+            uniform float uIsGold;
+            uniform float uHasMetalTex;
+            uniform sampler2D uMetalTex;
             uniform vec2 uHairYRange;
             varying vec3 vWorldNormalHsr;
             varying vec3 vWorldPosHsr;
             varying vec3 vBindPosHsr;
+            varying vec2 vHsrUv;
             vec3 gAnimeBodyLin;`
           )
           .replace('#include <map_fragment>', `#include <map_fragment>\ngAnimeBodyLin = diffuseColor.rgb;`)
@@ -581,36 +593,31 @@
             float directL = dot(reflectedLight.directDiffuse, vec3(0.299, 0.587, 0.114));
 
             if (uIsEye > 0.5) {
-              // Crisp sparkling anime 3D iris & pure-white sclera (immune to dark socket shadows!)
               vec3 eyeLuma = vec3(dot(gAnimeBodyLin, vec3(0.299, 0.587, 0.114)));
               vec3 eyeVivid = mix(eyeLuma, gAnimeBodyLin, 1.08);
               reflectedLight.directDiffuse = eyeVivid * mix(vec3(0.95, 0.94, 0.97), vec3(1.04, 1.03, 1.02), smoothstep(0.02, 0.25, directL));
               reflectedLight.indirectDiffuse = vec3(0.0);
             } else {
-              // 1) Standard soft anime cel baseline
               float celBandStd = smoothstep(0.10, 0.34, directL);
               vec3 stdShadow = mix(vec3(0.83, 0.78, 0.82), vec3(0.89, 0.80, 0.81), uIsSkin);
               vec3 stdCol = gAnimeBodyLin * mix(stdShadow, vec3(1.02, 1.01, 1.00), celBandStd);
 
-              // 2) Honkai: Star Rail silky translucent anime cel:
-              //    soft feathered terminator + delicate peach SSS edge + airy cool/warm shadow
-              //    + subtle silky hair angel-ring + gentle feathered rim light!
               vec3 N = normalize(vWorldNormalHsr);
               vec3 V = normalize(cameraPosition - vWorldPosHsr);
               vec3 L = normalize(uLightDirWorld);
               float ndl = dot(N, L);
               float shadowVis = smoothstep(0.05, 0.28, directL);
-              float hsrLit = smoothstep(-0.16, 0.24, ndl) * mix(uIsSkin > 0.5 ? 0.62 : 0.45, 1.0, shadowVis);
+              float hsrLit = smoothstep(-0.16, 0.24, ndl) * mix(uIsSkin > 0.5 ? 0.68 : 0.48, 1.0, shadowVis);
               float termBand = exp(-pow((hsrLit - 0.48) / 0.24, 2.0));
-              vec3 hsrShadowTint = mix(vec3(0.82, 0.79, 0.87), vec3(0.87, 0.81, 0.84), uIsHair);
-              hsrShadowTint = mix(hsrShadowTint, vec3(0.91, 0.82, 0.83), uIsSkin);
+              vec3 hsrShadowTint = mix(vec3(0.84, 0.81, 0.89), vec3(0.88, 0.83, 0.87), uIsHair);
+              hsrShadowTint = mix(hsrShadowTint, vec3(0.92, 0.84, 0.85), uIsSkin);
               vec3 hsrLitTint = vec3(1.02, 1.01, 1.00);
               vec3 hsrTint = mix(hsrShadowTint, hsrLitTint, hsrLit);
-              hsrTint += vec3(0.044, 0.015, 0.016) * termBand;
+              hsrTint += vec3(0.042, 0.015, 0.016) * termBand;
 
               vec3 hsrCol = gAnimeBodyLin * hsrTint;
 
-              // Delicate silky Star Rail Hair Angel-Ring Ribbon (height-adaptive to any character scale!)
+              // Delicate silky Star Rail Hair Angel-Ring Ribbon
               if (uIsHair > 0.5 && uStarRail > 0.5) {
                 vec3 H = normalize(L + V);
                 float ang = atan(vBindPosHsr.z, vBindPosHsr.x);
@@ -620,10 +627,23 @@
                 float specMask = smoothstep(0.22, 0.78, crownBand) * smoothstep(-0.1, 0.40, ndl) * smoothstep(0.15, 0.65, max(dot(N, V), 0.0));
                 float heightGate = smoothstep(0.12, 0.45, hNorm) * (1.0 - smoothstep(0.82, 1.08, hNorm));
                 vec3 angelColor = mix(gAnimeBodyLin * 1.32, vec3(1.0, 0.98, 0.94), 0.45);
-                hsrCol += angelColor * specMask * heightGate * 0.19;
+                hsrCol += angelColor * specMask * heightGate * 0.18;
               }
 
-              // Gentle airy Fresnel Rim Light (soft feathered halo, zero hard white wire!)
+              // Stylized PBR-Cel Metallic Gold & Gem Shimmer (ONLY where PBR metalness > 0.35 or Gold_* ornaments!)
+              if ((uHasMetalTex > 0.5 || uIsGold > 0.5) && uIsSkin < 0.5) {
+                float texMet = uHasMetalTex > 0.5 ? texture2D(uMetalTex, vHsrUv).b : 0.0;
+                float metalMask = max(smoothstep(0.32, 0.68, texMet), uIsGold * 0.55);
+                if (metalMask > 0.02) {
+                  vec3 Hm = normalize(L + V);
+                  float mSpec = pow(max(dot(N, Hm), 0.0), 16.0);
+                  float mStep = smoothstep(0.18, 0.55, mSpec);
+                  vec3 goldTint = mix(gAnimeBodyLin * 1.45 + vec3(0.15, 0.12, 0.05), vec3(1.0, 0.96, 0.85), 0.38);
+                  hsrCol += goldTint * mStep * metalMask * 0.34;
+                }
+              }
+
+              // Gentle airy Fresnel Rim Light
               float fresnel = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.4);
               float rimGate = smoothstep(0.34, 0.76, fresnel) * smoothstep(-0.15, 0.50, ndl);
               vec3 rimColor = mix(vec3(0.95, 0.96, 1.0), vec3(1.0, 0.95, 0.92), max(uIsHair, uIsSkin));
@@ -845,6 +865,7 @@
       Blink_L: 0, Blink_R: 0, Smile_Eyes: 0,
       Mouth_A: 0, Mouth_O: 0, Mouth_Smile: 0,
       Brow_Up: 0, Brow_Sad: 0, Brow_Angry: 0,
+      Gaze_L: 0, Gaze_R: 0, Gaze_U: 0, Gaze_D: 0,
     };
     let activeNativeExpr = 'Neutral';
     let autoBlinkTimer = 2.6;
@@ -878,6 +899,10 @@
       const ttL = collectChain('TwinTail_L', 12);
       const ttR = collectChain('TwinTail_R', 12);
       const cTail = collectChain('Tail', 16);
+      const swL = collectChain('SwallowTail_L', 8);
+      const swR = collectChain('SwallowTail_R', 8);
+      const bowL = findBone('BackBow_L');
+      const bowR = findBone('BackBow_R');
       const earL = findBone('Ear_L');
       const earR = findBone('Ear_R');
       const bangC = findBone('Bang_C');
@@ -886,15 +911,31 @@
 
       if (ttL.length) springChains.push({
         name: 'TwinTail_L', items: ttL, stiffness: 36, damping: 6.2, gainYaw: 0.22, gainRoll: 0.34, gainPitch: 0.16,
-        breezeAmp: 2.4, breezeFreq: 1.35, sideSign: 1, states: ttL.map(() => ({ rx: 0, rz: 0, vx: 0, vz: 0 })),
+        breezeAmp: 2.2, breezeFreq: 1.35, sideSign: 1, states: ttL.map(() => ({ rx: 0, rz: 0, vx: 0, vz: 0 })),
       });
       if (ttR.length) springChains.push({
         name: 'TwinTail_R', items: ttR, stiffness: 36, damping: 6.2, gainYaw: 0.22, gainRoll: 0.34, gainPitch: 0.16,
-        breezeAmp: 2.4, breezeFreq: 1.42, sideSign: -1, states: ttR.map(() => ({ rx: 0, rz: 0, vx: 0, vz: 0 })),
+        breezeAmp: 2.2, breezeFreq: 1.42, sideSign: -1, states: ttR.map(() => ({ rx: 0, rz: 0, vx: 0, vz: 0 })),
       });
       if (cTail.length) springChains.push({
         name: 'CyberTail', items: cTail, stiffness: 28, damping: 5.0, gainYaw: 0.30, gainRoll: 0.22, gainPitch: 0.12,
-        breezeAmp: 3.2, breezeFreq: 1.55, sideSign: 1, states: cTail.map(() => ({ rx: 0, rz: 0, vx: 0, vz: 0 })),
+        breezeAmp: 3.0, breezeFreq: 1.55, sideSign: 1, states: cTail.map(() => ({ rx: 0, rz: 0, vx: 0, vz: 0 })),
+      });
+      if (swL.length) springChains.push({
+        name: 'SwallowTail_L', items: swL, stiffness: 32, damping: 6.4, gainYaw: 0.20, gainRoll: 0.16, gainPitch: 0.10,
+        breezeAmp: 1.6, breezeFreq: 1.25, sideSign: 1, states: swL.map(() => ({ rx: 0, rz: 0, vx: 0, vz: 0 })),
+      });
+      if (swR.length) springChains.push({
+        name: 'SwallowTail_R', items: swR, stiffness: 32, damping: 6.4, gainYaw: 0.20, gainRoll: 0.16, gainPitch: 0.10,
+        breezeAmp: 1.6, breezeFreq: 1.32, sideSign: -1, states: swR.map(() => ({ rx: 0, rz: 0, vx: 0, vz: 0 })),
+      });
+      if (bowL) springChains.push({
+        name: 'BackBow_L', items: [bowL], stiffness: 52, damping: 7.5, gainYaw: 0.16, gainRoll: 0.14, gainPitch: 0.10,
+        breezeAmp: 1.1, breezeFreq: 1.4, sideSign: 1, states: [{ rx: 0, rz: 0, vx: 0, vz: 0 }],
+      });
+      if (bowR) springChains.push({
+        name: 'BackBow_R', items: [bowR], stiffness: 52, damping: 7.5, gainYaw: 0.16, gainRoll: 0.14, gainPitch: 0.10,
+        breezeAmp: 1.1, breezeFreq: 1.45, sideSign: -1, states: [{ rx: 0, rz: 0, vx: 0, vz: 0 }],
       });
       if (earL) springChains.push({
         name: 'Ear_L', items: [earL], stiffness: 78, damping: 8.5, gainYaw: 0.18, gainRoll: 0.25, gainPitch: 0.20,
@@ -1067,21 +1108,21 @@
       setBoneWorldDelta(['L_Upperarm', 'UpperArm.L', 'LeftArm'], -idleSwing, 0, isNative3dMode ? -4 : -14);
       setBoneWorldDelta(['L_Forearm', 'Forearm.L', 'LeftForeArm'], -6, 0, -4);
 
-      // Native 3D Eye Gaze Bones (Eye_L / Eye_R)
+      // Native 3D Eye Gaze (Eye_L / Eye_R bones AND Gaze_L/R/U/D pupil morph targets!)
+      let gazeXLive = nativeFaceParams.ParamEyeBallX;
+      let gazeYLive = nativeFaceParams.ParamEyeBallY;
+      if (trackData) {
+        gazeXLive = trackData.ParamEyeBallX ?? gazeXLive;
+        gazeYLive = trackData.ParamEyeBallY ?? gazeYLive;
+      } else if (stag) {
+        gazeXLive = stag.gazeX;
+      } else if (modeIdle3d && Math.abs(gazeXLive) < 0.01 && Math.abs(gazeYLive) < 0.01) {
+        gazeXLive = Math.sin(timeSec * 0.55) * 0.25;
+        gazeYLive = Math.sin(timeSec * 0.90) * 0.10;
+      }
       if (isNative3dMode || bones.has('eyel')) {
-        let gx = nativeFaceParams.ParamEyeBallX;
-        let gy = nativeFaceParams.ParamEyeBallY;
-        if (trackData) {
-          gx = trackData.ParamEyeBallX ?? gx;
-          gy = trackData.ParamEyeBallY ?? gy;
-        } else if (stag) {
-          gx = stag.gazeX;
-        } else if (modeIdle3d && Math.abs(gx) < 0.01 && Math.abs(gy) < 0.01) {
-          gx = Math.sin(timeSec * 0.55) * 0.18;
-          gy = Math.sin(timeSec * 0.90) * 0.08;
-        }
-        setBoneWorldDelta(['Eye_L'], -gy * 7.5, gx * 13.0, 0);
-        setBoneWorldDelta(['Eye_R'], -gy * 7.5, gx * 13.0, 0);
+        setBoneWorldDelta(['Eye_L'], -gazeYLive * 7.5, gazeXLive * 13.0, 0);
+        setBoneWorldDelta(['Eye_R'], -gazeYLive * 7.5, gazeXLive * 13.0, 0);
       }
 
       // Real-Time 60fps Damped Spring-Bone Secondary Physics (TwinTails, Cyber-Tail, Fox Ears, Bangs!)
@@ -1146,6 +1187,10 @@
           Brow_Up: presetM.Brow_Up || 0,
           Brow_Sad: presetM.Brow_Sad || 0,
           Brow_Angry: presetM.Brow_Angry || 0,
+          Gaze_L: Math.max(0, gazeXLive),
+          Gaze_R: Math.max(0, -gazeXLive),
+          Gaze_U: Math.max(0, gazeYLive),
+          Gaze_D: Math.max(0, -gazeYLive),
         };
         if (stag && stag.smileEnv > 0.01) {
           targets.Smile_Eyes = Math.max(targets.Smile_Eyes, stag.smileEnv);
@@ -1602,9 +1647,10 @@
             const bb = obj.geometry?.boundingBox || (obj.geometry?.computeBoundingBox(), obj.geometry?.boundingBox);
             const eyeYRef = glbMeta?.landmarks?.eye_center?.[1] || autoEyeY;
             const isEyeObj = nameLow.startsWith('eye_') || nameLow.includes('iris');
-            const isFacialDetailObj = isEyeObj || nameLow.startsWith('lash') || nameLow.startsWith('brow_') || nameLow.startsWith('lidcrease') || nameLow.startsWith('mouth_') || nameLow.startsWith('humanear');
+            const isFacialDetailObj = isEyeObj || nameLow.startsWith('lash') || nameLow.startsWith('lidskin') || nameLow.startsWith('brow_') || nameLow.startsWith('lidcrease') || nameLow.startsWith('mouth_') || nameLow.startsWith('humanear');
             const isHairObj = nameLow.includes('hair') || nameLow.includes('twintail') || nameLow.includes('foxear') || (!isNative3dMode && !!(bb && bb.max.y > eyeYRef * 0.96));
-            const isSkinObj = nameLow.includes('head_face') || nameLow.includes('body_torso') || nameLow.startsWith('arm_') || nameLow.startsWith('hand_') || nameLow.startsWith('leg_') || nameLow.startsWith('humanear');
+            const isSkinObj = nameLow.includes('head_face') || nameLow.startsWith('lidskin') || nameLow.includes('body_torso') || nameLow.startsWith('arm_') || nameLow.startsWith('hand_') || nameLow.startsWith('leg_') || nameLow.startsWith('humanear');
+            const isGoldObj = nameLow.startsWith('gold_') || nameLow.includes('brooch') || nameLow.includes('hairpin');
 
             for (const m of mats) {
               if (!m) continue;
@@ -1631,20 +1677,21 @@
                   isHair: isHairObj,
                   isEye: isEyeObj || mLow.includes('iris'),
                   isSkin: isSkinObj || mLow.includes('skin'),
+                  isGold: isGoldObj,
                   isEmissive: isEmissiveMat,
                   hairYMin,
                   hairYMax,
                 });
               }
             }
-            // Facial features (eyes, lashes, brows, mouth) NEVER cast harsh shadows onto cheeks!
+            // Facial features (eyes, lashes, lids, brows, mouth) NEVER cast harsh shadows onto cheeks!
             obj.castShadow = !isFacialDetailObj;
             obj.receiveShadow = isNative3dMode ? (!isHairObj && !isFacialDetailObj && !nameLow.includes('head_face')) : (objIsFace || !isHairObj);
 
-            // Region-Aware Outline Suppression (@manaimovie: 目と口は控えめに — ZERO outlines on eyes/lashes/brows/mouth/glow gems, ultra-delicate 0.42x on bare skin/face!)
+            // Region-Aware Outline Suppression (@manaimovie: 目と口は控えめに)
             const skipOutline = isFacialDetailObj || nameLow.includes('cyangem') || nameLow.includes('cyancharm') || nameLow.includes('tailcrystal') || nameLow.includes('garter_clasp') || nameLow.includes('hair_pin');
             if (!skipOutline) {
-              const weightMul = isSkinObj ? 0.42 : (isHairObj ? 1.08 : 0.95);
+              const weightMul = isSkinObj ? 0.42 : (isGoldObj ? 0.65 : (isHairObj ? 1.05 : 0.92));
               meshesToOutline.push({ mesh: obj, weightMul });
             }
           }
