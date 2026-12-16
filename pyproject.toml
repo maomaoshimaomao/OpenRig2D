@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "openrig2d"
 version = "1.0.0"
-description = "100% open-source, zero-proprietary-dependency 2D character auto-rigging, physics, WebGL2 real-time face-tracking player, and Inochi2D (.inx/.inp) exporter."
+description = "100% open-source, zero-proprietary-dependency 2D character auto-rigging, Euclid-3D (3D faceless body + 2D face projection), WebGL2 real-time face-tracking player, and Inochi2D (.inx/.inp) exporter."
 readme = "README.md"
 license = { text = "GPL-3.0-only" }
 requires-python = ">=3.10"
