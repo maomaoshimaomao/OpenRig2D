@@ -27,19 +27,19 @@ from .synthetic_sample import generate_synthetic_demo
 from .transition_builder import export_transition_keyframes, import_transition_video, synthesize_preview_transition
 
 
-def _serve_web_player(model_dir: Path, port: int, open_browser: bool, model3d_path: Path | None = None):
+def _serve_web_player(model_dir: Path | None, port: int, open_browser: bool, model3d_path: Path | None = None):
     repo_root = Path(__file__).resolve().parent.parent
     web_dir = repo_root / "web_player"
-    model_dir = model_dir.resolve()
+    model_dir_res = model_dir.resolve() if model_dir else None
     model3d_dir = model3d_path.resolve().parent if model3d_path else None
     model3d_name = model3d_path.name if model3d_path else None
 
     class DualRootHandler(http.server.SimpleHTTPRequestHandler):
         def translate_path(self, path: str) -> str:
             clean = path.split("?", 1)[0].split("#", 1)[0]
-            if clean.startswith("/model/"):
+            if model_dir_res and clean.startswith("/model/"):
                 rel = clean[len("/model/") :].lstrip("/")
-                return str(model_dir / rel)
+                return str(model_dir_res / rel)
             if model3d_dir and clean.startswith("/model3d/"):
                 rel = clean[len("/model3d/") :].lstrip("/")
                 return str(model3d_dir / rel)
@@ -51,7 +51,12 @@ def _serve_web_player(model_dir: Path, port: int, open_browser: bool, model3d_pa
             self.send_header("Access-Control-Allow-Origin", "*")
             super().end_headers()
 
-    if model3d_name:
+    if model3d_name and not model_dir_res:
+        url = f"http://127.0.0.1:{port}/euclid3d.html?glb=/model3d/{model3d_name}&mode=native3d"
+        obs_url = f"{url}&obs=1"
+        print(f"[OpenRig2D] Serving Native 3D Anime Studio (Blendshapes + Spring Physics) at: {url}")
+        print(f"[OpenRig2D] OBS / LiveHime Transparent URL:                                  {obs_url}")
+    elif model3d_name:
         meta_file = model3d_path.with_suffix(".meta.json")
         meta_q = f"&meta=/model3d/{meta_file.name}" if meta_file.is_file() else ""
         url = f"http://127.0.0.1:{port}/euclid3d.html?face=/model/puppet.json&glb=/model3d/{model3d_name}{meta_q}"
@@ -69,7 +74,11 @@ def _serve_web_player(model_dir: Path, port: int, open_browser: bool, model3d_pa
             webbrowser.open(url)
         except Exception:
             pass
-    with socketserver.TCPServer(("127.0.0.1", port), DualRootHandler) as httpd:
+    class ReusableThreadedServer(socketserver.ThreadingTCPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    with ReusableThreadedServer(("127.0.0.1", port), DualRootHandler) as httpd:
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:
@@ -117,8 +126,8 @@ def main(argv: list[str] | None = None) -> int:
     p_vid.add_argument("--fps", type=int, default=60)
 
     p_srv = sub.add_parser("serve", help="Start local WebGL2 Player + MediaPipe Webcam + OBS Browser Source server.")
-    p_srv.add_argument("--model", type=Path, required=True, help="Compiled .op2d directory (full 2D or --face-only)")
-    p_srv.add_argument("--model3d", type=Path, default=None, help="Optional faceless 3D .glb for Euclid-3D 2D-on-3D face projection mode")
+    p_srv.add_argument("--model", type=Path, default=None, help="Compiled .op2d directory (full 2D or --face-only; optional if --model3d is native 3D)")
+    p_srv.add_argument("--model3d", type=Path, default=None, help="Optional 3D .glb for Euclid-3D (with --model) or Native 3D Anime mode (standalone)")
     p_srv.add_argument("--port", type=int, default=8765)
     p_srv.add_argument("--no-open", action="store_true", help="Do not auto-open browser")
 
@@ -205,6 +214,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "serve":
+        if args.model is None and args.model3d is None:
+            parser.error("serve requires --model and/or --model3d")
         _serve_web_player(args.model, args.port, open_browser=not args.no_open, model3d_path=args.model3d)
         return 0
 

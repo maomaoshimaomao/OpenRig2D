@@ -9,12 +9,13 @@
 
 ![OpenRig2D 实机渲染效果展示](assets/showcase_preview.jpg)
 
-OpenRig2D 提供**两大完全开源、零闭源 SDK 依赖的实现路径**，覆盖从传统 2D 立绘皮套到真 360° 3D 素体 + 2D 手绘五官投影的全部虚拟形象场景，且均原生支持 **MediaPipe 60fps 摄像头面捕** 与 **OBS / B站直播姬透明浏览器源（`obs=1` 无需绿幕）**：
+OpenRig2D 提供**三大完全开源、零闭源 SDK 依赖的实现路径**，覆盖从传统 2D 立绘皮套、3D 无脸素体 + 2D 五官投影到原生程序化 3D 二次元角色（形态键 + 实时物理骨）的全部虚拟形象场景，且均原生支持 **MediaPipe 60fps 摄像头面捕** 与 **OBS / B站直播姬透明浏览器源（`obs=1` 无需绿幕）**：
 
 | 实现路径 | 输入资产 | 运行形态与核心优势 | 适用场景 |
 |---|---|---|---|
 | **路径一：纯 2D 伪 3D 骨架路径**<br>（Pure-2D Procedural Rig） | 分层角色立绘<br>（`manifest.json` + RGBA PNG） | `.op2d` WebGL2 工作台（`index.html`）+ Inochi2D `.inx/.inp`；3 秒编译、100% 还原原画笔触、多套换装、支持 AI 首尾帧过渡精灵图 | 传统 2D 虚拟主播、强原画质感、轻量低算力直播 |
 | **路径二：Euclid-3D 混合路径**<br>（3D 无脸素体 + 2D 五官实时投影） | 无脸绑骨 3D 素体（`.glb`）+<br>`--face-only` 2D 五官层 | `euclid3d.html` 3D/2D 融合工作台；**真 360° 自由旋转与全身骨骼动画** + 手绘 2D 眼嘴表情、双轴视角畸变校正、3D 刘海实时投影与**标准 / 星铁风格一键切换** | 360° 大幅动作演出、3D 全身互动、兼得二次元手绘表情与 3D 立体结构 |
+| **路径三：Native 3D 二次元原生路径**<br>（Blender 程序化 3D + 形态键 + 实时物理骨） | 含 Blendshapes 与物理骨链的 3D 二次元模型（`.glb`） | `euclid3d.html?mode=native3d`；**原生 3D 形态键表情 + 3D 眼球视线 + 8 组阻尼弹簧物理骨（双马尾/兽耳/长尾/刘海）**、浅蓝白棚景/深色/透明三态背景、五官分区克制描边与错峰转头演出 | 高精度全 3D 二次元偶像、原生 3D 立体五官与真物理摆动直播 |
 
 ---
 
@@ -77,6 +78,12 @@ python -m openrig2d.cli strip-face-3d --glb source_char.glb --out builds/my_3d/c
 python -m openrig2d.cli serve --model builds/my_face --model3d builds/my_3d/char_faceless.glb --port 8790
 ```
 
+### 路径三：Native 3D 二次元原生模型启动（无需 2D 五官层）
+```bash
+# 直接载入含 3D 形态键与物理骨链的 .glb（自动启用浅蓝白棚景、阻尼物理骨与五官克制描边）
+python -m openrig2d.cli serve --model3d builds/my_3d/character_native3d.glb --port 8791
+```
+
 ### OBS / B站直播姬透明直播接入
 在 OBS 或直播姬中添加 **浏览器源**，填入以下任一地址即可透明背景推流（无需绿幕）：
 ```text
@@ -85,6 +92,9 @@ http://127.0.0.1:8765/?model=/model/puppet.json&obs=1
 
 # 路径二（Euclid-3D 混合，可追加 &style=starrail 或 &style=standard）
 http://127.0.0.1:8790/euclid3d.html?face=/model/puppet.json&glb=/model3d/char_faceless.glb&meta=/model3d/char_faceless.meta.json&style=starrail&obs=1
+
+# 路径三（Native 3D 原生形态键 + 实时物理骨）
+http://127.0.0.1:8791/euclid3d.html?glb=/model3d/character_native3d.glb&mode=native3d&obs=1
 ```
 
 ---

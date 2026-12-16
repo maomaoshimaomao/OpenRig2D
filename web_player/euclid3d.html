@@ -30,6 +30,9 @@
       background: radial-gradient(circle at 38% 35%, #1d2a49 0%, #0b1020 75%);
       color: var(--text);
     }
+    body.studio-light {
+      background: radial-gradient(circle at 46% 32%, #f8fbff 0%, #e6effa 58%, #d4e2f3 100%);
+    }
     body.obs-mode { background: transparent !important; }
     body.obs-mode #sidebar, body.obs-mode #hud, body.obs-mode #pipWrap { display: none !important; }
 
@@ -163,14 +166,19 @@
       </div>
 
       <div class="sec">
-        <h3>🎨 渲染管线 A/B 对比（标准 vs 星铁）</h3>
+        <h3>🎨 渲染管线 & 棚景背景（标准 vs 星铁）</h3>
         <div class="row" id="stylePresets">
           <button data-style="standard">标准柔和对照版</button>
           <button data-style="starrail" class="active">★ 星铁风格优化版</button>
         </div>
+        <div class="row" id="bgPresets" style="margin-top:6px">
+          <button data-bg="light">浅蓝白棚景</button>
+          <button data-bg="dark" class="active">深色影棚</button>
+          <button data-bg="transparent">透明背景</button>
+        </div>
         <div id="lightSliders" style="margin-top:6px"></div>
         <div class="hint" style="margin-top:4px">
-          星铁版启用：面部 SDF 二次元切影（鼻影/脸颊）、暖桃色次表面过渡带、发丝天使环高光、菲涅尔边缘光与贴图彩色描边。
+          星铁版启用：面部柔和切影、暖桃色次表面过渡带、发丝天使环高光、菲涅尔边缘光与分区克制彩色描边（五官区域自动降权）。
         </div>
       </div>
 
@@ -187,7 +195,7 @@
       </div>
 
       <div class="sec">
-        <h3>✨ 2D 动画表情（实时投影至 3D 脸壳）</h3>
+        <h3 id="exprTitle">✨ 2D 动画表情（实时投影至 3D 脸壳）</h3>
         <div class="row" id="exprGrid"></div>
       </div>
 
@@ -200,6 +208,7 @@
         <h3>🦴 3D 手动骨骼与姿态控制</h3>
         <div class="row" style="margin-bottom:8px">
           <button id="btnIdle3d" class="active">3D 呼吸待机</button>
+          <button id="btnStagger3d">★ 错峰转头演出</button>
           <button id="btnWave3d">3D 抬手挥手</button>
           <button id="btnTurn3d">3D 转头巡检</button>
         </div>
@@ -207,11 +216,11 @@
       </div>
 
       <div class="sec">
-        <h3>👀 2D 五官精细控制</h3>
+        <h3 id="faceTitle">👀 2D 五官精细控制</h3>
         <div id="faceSliders"></div>
       </div>
 
-      <div class="sec">
+      <div class="sec" id="projSec">
         <h3>🎯 Euclid 视角畸变校正 & 对齐微调</h3>
         <div id="projSliders"></div>
       </div>
@@ -229,8 +238,10 @@
     const obsMode = qs.get('obs') === '1';
     if (obsMode) document.body.classList.add('obs-mode');
 
-    const faceUrl = qs.get('face') || '/model/puppet.json';
+    const faceUrlParam = qs.get('face');
     const glbUrl = qs.get('glb') || '/model3d/character_faceless.glb';
+    const isNative3dMode = (qs.get('mode') || '').toLowerCase() === 'native3d' || (!faceUrlParam && !!qs.get('glb'));
+    const faceUrl = faceUrlParam || '/model/puppet.json';
     const metaUrl = qs.get('meta') || glbUrl.replace(/\.glb$/i, '.meta.json');
 
     const statusEl = document.getElementById('status');
@@ -238,6 +249,21 @@
     const pipWrap = document.getElementById('pipWrap');
     const faceCanvas = document.getElementById('facePip');
     const camVideo = document.getElementById('camPreview');
+    const badgeEl = document.querySelector('.badge');
+
+    if (isNative3dMode) {
+      document.title = 'OpenRig2D · Native 3D Anime Studio（原生形态键 + 实时物理骨）';
+      if (badgeEl) badgeEl.textContent = 'OpenRig2D · Native 3D Anime';
+      pipWrap.classList.add('hidden');
+      const bp = document.getElementById('btnPip');
+      if (bp) bp.style.display = 'none';
+      const ps = document.getElementById('projSec');
+      if (ps) ps.style.display = 'none';
+      const et = document.getElementById('exprTitle');
+      if (et) et.textContent = '✨ 3D 原生表情形态键（Blendshapes）';
+      const ft = document.getElementById('faceTitle');
+      if (ft) ft.textContent = '👀 3D 五官与眼球视线微调';
+    }
 
     // ------------------------------------------------------------------
     // 1. Three.js Renderer, Scene, Camera, Anime Lighting
@@ -293,16 +319,51 @@
     fillLight.position.set(-1.1, 1.25, 2.0);
     scene.add(fillLight);
 
-    // Subtle ground shadow disc (hidden in OBS mode)
+    // Subtle ground shadow disc (hidden in OBS / transparent mode)
+    let groundDisc = null;
     if (!obsMode) {
-      const ground = new THREE.Mesh(
-        new THREE.CircleGeometry(0.55, 48),
-        new THREE.MeshBasicMaterial({ color: 0x050814, transparent: true, opacity: 0.35 })
+      groundDisc = new THREE.Mesh(
+        new THREE.CircleGeometry(0.58, 48),
+        new THREE.MeshBasicMaterial({ color: 0x050814, transparent: true, opacity: 0.30 })
       );
-      ground.rotation.x = -Math.PI / 2;
-      ground.position.y = 0.001;
-      scene.add(ground);
+      groundDisc.rotation.x = -Math.PI / 2;
+      groundDisc.position.y = 0.001;
+      scene.add(groundDisc);
     }
+
+    let currentBackdrop = obsMode ? 'transparent' : (qs.get('bg') || (isNative3dMode ? 'light' : 'dark')).toLowerCase();
+    function applyBackdrop(mode) {
+      currentBackdrop = mode;
+      document.body.classList.toggle('studio-light', mode === 'light');
+      if (mode === 'transparent') {
+        document.body.style.background = 'transparent';
+        renderer.setClearColor(0x000000, 0);
+        if (groundDisc) groundDisc.visible = false;
+      } else if (mode === 'light') {
+        document.body.style.background = '';
+        renderer.setClearColor(0x000000, 0);
+        if (groundDisc) {
+          groundDisc.visible = true;
+          groundDisc.material.color.setHex(0x889ec0);
+          groundDisc.material.opacity = 0.22;
+        }
+      } else {
+        document.body.style.background = '';
+        renderer.setClearColor(0x000000, 0);
+        if (groundDisc) {
+          groundDisc.visible = true;
+          groundDisc.material.color.setHex(0x050814);
+          groundDisc.material.opacity = 0.34;
+        }
+      }
+      document.querySelectorAll('#bgPresets button').forEach((b) => {
+        b.classList.toggle('active', b.dataset.bg === mode);
+      });
+    }
+    document.querySelectorAll('#bgPresets button').forEach((btn) => {
+      btn.addEventListener('click', () => applyBackdrop(btn.dataset.bg));
+    });
+    applyBackdrop(currentBackdrop);
 
     // ------------------------------------------------------------------
     // 2. OpenRig2D Offscreen 2D Face Engine (1024x1024 crisp transparent WebGL2)
@@ -454,7 +515,23 @@
       uAxisXFront: { value: 0.0 },
     };
 
-    function patchBodyAnimeCel(mat, isHairMesh = false) {
+    function patchBodyAnimeCel(mat, opts = false) {
+      const cfg = typeof opts === 'boolean' ? { isHair: opts } : (opts || {});
+      const isHairMesh = !!cfg.isHair;
+      const isEyeMesh = !!cfg.isEye;
+      const isSkinMesh = !!cfg.isSkin;
+      const isEmissiveMesh = !!cfg.isEmissive;
+      const hairYMin = cfg.hairYMin ?? 0.76;
+      const hairYMax = cfg.hairYMax ?? 1.02;
+
+      // Preserve glowing neon gems / crystal cyber-tail accents untouched!
+      if (isEmissiveMesh) {
+        mat.roughness = 0.25;
+        mat.metalness = 0.0;
+        mat.needsUpdate = true;
+        return;
+      }
+
       // Kill ALL plastic/ceramic PBR specular glare (zero oil shine on skin, thighs, hair!)
       mat.roughness = 1.0;
       mat.metalness = 0.0;
@@ -465,6 +542,9 @@
         shader.uniforms.uStarRail = styleUniforms.uStarRail;
         shader.uniforms.uLightDirWorld = styleUniforms.uLightDirWorld;
         shader.uniforms.uIsHair = { value: isHairMesh ? 1.0 : 0.0 };
+        shader.uniforms.uIsEye = { value: isEyeMesh ? 1.0 : 0.0 };
+        shader.uniforms.uIsSkin = { value: isSkinMesh ? 1.0 : 0.0 };
+        shader.uniforms.uHairYRange = { value: new THREE.Vector2(hairYMin, hairYMax) };
         shader.vertexShader = shader.vertexShader
           .replace('#include <common>', `#include <common>\nvarying vec3 vWorldNormalHsr;\nvarying vec3 vWorldPosHsr;\nvarying vec3 vBindPosHsr;`)
           .replace(
@@ -484,6 +564,9 @@
             uniform float uStarRail;
             uniform vec3 uLightDirWorld;
             uniform float uIsHair;
+            uniform float uIsEye;
+            uniform float uIsSkin;
+            uniform vec2 uHairYRange;
             varying vec3 vWorldNormalHsr;
             varying vec3 vWorldPosHsr;
             varying vec3 vBindPosHsr;
@@ -497,48 +580,58 @@
             reflectedLight.indirectSpecular = vec3(0.0);
             float directL = dot(reflectedLight.directDiffuse, vec3(0.299, 0.587, 0.114));
 
-            // 1) Standard soft anime cel baseline
-            float celBandStd = smoothstep(0.10, 0.34, directL);
-            vec3 stdCol = gAnimeBodyLin * mix(vec3(0.83, 0.78, 0.82), vec3(1.02, 1.01, 1.00), celBandStd);
+            if (uIsEye > 0.5) {
+              // Crisp sparkling anime 3D iris & pure-white sclera (immune to dark socket shadows!)
+              vec3 eyeLuma = vec3(dot(gAnimeBodyLin, vec3(0.299, 0.587, 0.114)));
+              vec3 eyeVivid = mix(eyeLuma, gAnimeBodyLin, 1.08);
+              reflectedLight.directDiffuse = eyeVivid * mix(vec3(0.95, 0.94, 0.97), vec3(1.04, 1.03, 1.02), smoothstep(0.02, 0.25, directL));
+              reflectedLight.indirectDiffuse = vec3(0.0);
+            } else {
+              // 1) Standard soft anime cel baseline
+              float celBandStd = smoothstep(0.10, 0.34, directL);
+              vec3 stdShadow = mix(vec3(0.83, 0.78, 0.82), vec3(0.89, 0.80, 0.81), uIsSkin);
+              vec3 stdCol = gAnimeBodyLin * mix(stdShadow, vec3(1.02, 1.01, 1.00), celBandStd);
 
-            // 2) Honkai: Star Rail silky translucent anime cel:
-            //    soft feathered terminator + delicate peach SSS edge + airy cool shadow
-            //    + subtle silky hair angel-ring + gentle feathered rim light!
-            vec3 N = normalize(vWorldNormalHsr);
-            vec3 V = normalize(cameraPosition - vWorldPosHsr);
-            vec3 L = normalize(uLightDirWorld);
-            float ndl = dot(N, L);
-            float shadowVis = smoothstep(0.05, 0.28, directL);
-            float hsrLit = smoothstep(-0.14, 0.24, ndl) * mix(0.42, 1.0, shadowVis);
-            float termBand = exp(-pow((hsrLit - 0.48) / 0.24, 2.0));
-            vec3 hsrShadowTint = mix(vec3(0.82, 0.79, 0.87), vec3(0.87, 0.81, 0.84), uIsHair);
-            vec3 hsrLitTint = vec3(1.02, 1.01, 1.00);
-            vec3 hsrTint = mix(hsrShadowTint, hsrLitTint, hsrLit);
-            hsrTint += vec3(0.038, 0.012, 0.016) * termBand;
+              // 2) Honkai: Star Rail silky translucent anime cel:
+              //    soft feathered terminator + delicate peach SSS edge + airy cool/warm shadow
+              //    + subtle silky hair angel-ring + gentle feathered rim light!
+              vec3 N = normalize(vWorldNormalHsr);
+              vec3 V = normalize(cameraPosition - vWorldPosHsr);
+              vec3 L = normalize(uLightDirWorld);
+              float ndl = dot(N, L);
+              float shadowVis = smoothstep(0.05, 0.28, directL);
+              float hsrLit = smoothstep(-0.16, 0.24, ndl) * mix(uIsSkin > 0.5 ? 0.62 : 0.45, 1.0, shadowVis);
+              float termBand = exp(-pow((hsrLit - 0.48) / 0.24, 2.0));
+              vec3 hsrShadowTint = mix(vec3(0.82, 0.79, 0.87), vec3(0.87, 0.81, 0.84), uIsHair);
+              hsrShadowTint = mix(hsrShadowTint, vec3(0.91, 0.82, 0.83), uIsSkin);
+              vec3 hsrLitTint = vec3(1.02, 1.01, 1.00);
+              vec3 hsrTint = mix(hsrShadowTint, hsrLitTint, hsrLit);
+              hsrTint += vec3(0.044, 0.015, 0.016) * termBand;
 
-            vec3 hsrCol = gAnimeBodyLin * hsrTint;
+              vec3 hsrCol = gAnimeBodyLin * hsrTint;
 
-            // Delicate silky Star Rail Hair Angel-Ring Ribbon (soft & airy, zero metallic glare!)
-            if (uIsHair > 0.5 && uStarRail > 0.5) {
-              vec3 H = normalize(L + V);
-              float ang = atan(vBindPosHsr.z, vBindPosHsr.x);
-              float strandJagged = 0.5 + 0.5 * sin(ang * 34.0 + vBindPosHsr.y * 18.0) * cos(ang * 19.0 - 0.7);
-              float hY = vBindPosHsr.y;
-              float crownBand = exp(-pow((H.y - 0.44 + (strandJagged - 0.5) * 0.14) / 0.15, 2.0));
-              float specMask = smoothstep(0.20, 0.78, crownBand) * smoothstep(-0.1, 0.40, ndl) * smoothstep(0.15, 0.65, max(dot(N, V), 0.0));
-              float heightGate = smoothstep(0.76, 0.87, hY) * (1.0 - smoothstep(0.95, 1.02, hY));
-              vec3 angelColor = mix(gAnimeBodyLin * 1.30, vec3(1.0, 0.97, 0.95), 0.42);
-              hsrCol += angelColor * specMask * heightGate * 0.17;
-            }
+              // Delicate silky Star Rail Hair Angel-Ring Ribbon (height-adaptive to any character scale!)
+              if (uIsHair > 0.5 && uStarRail > 0.5) {
+                vec3 H = normalize(L + V);
+                float ang = atan(vBindPosHsr.z, vBindPosHsr.x);
+                float strandJagged = 0.5 + 0.5 * sin(ang * 30.0 + vWorldPosHsr.y * 16.0) * cos(ang * 17.0 - 0.7);
+                float hNorm = (vWorldPosHsr.y - uHairYRange.x) / max(uHairYRange.y - uHairYRange.x, 0.05);
+                float crownBand = exp(-pow((H.y - 0.46 + (strandJagged - 0.5) * 0.14) / 0.16, 2.0));
+                float specMask = smoothstep(0.22, 0.78, crownBand) * smoothstep(-0.1, 0.40, ndl) * smoothstep(0.15, 0.65, max(dot(N, V), 0.0));
+                float heightGate = smoothstep(0.12, 0.45, hNorm) * (1.0 - smoothstep(0.82, 1.08, hNorm));
+                vec3 angelColor = mix(gAnimeBodyLin * 1.32, vec3(1.0, 0.98, 0.94), 0.45);
+                hsrCol += angelColor * specMask * heightGate * 0.19;
+              }
 
-            // Gentle airy Fresnel Rim Light (soft feathered halo, zero hard white wire!)
-            float fresnel = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.4);
-            float rimGate = smoothstep(0.34, 0.76, fresnel) * smoothstep(-0.15, 0.50, ndl);
-            vec3 rimColor = mix(vec3(0.95, 0.96, 1.0), vec3(1.0, 0.95, 0.92), uIsHair);
-            hsrCol += rimColor * rimGate * (uIsHair > 0.5 ? 0.10 : 0.09);
+              // Gentle airy Fresnel Rim Light (soft feathered halo, zero hard white wire!)
+              float fresnel = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.4);
+              float rimGate = smoothstep(0.34, 0.76, fresnel) * smoothstep(-0.15, 0.50, ndl);
+              vec3 rimColor = mix(vec3(0.95, 0.96, 1.0), vec3(1.0, 0.95, 0.92), max(uIsHair, uIsSkin));
+              hsrCol += rimColor * rimGate * (uIsHair > 0.5 ? 0.11 : 0.09);
 
-            reflectedLight.directDiffuse = mix(stdCol, hsrCol, uStarRail);
-            reflectedLight.indirectDiffuse = vec3(0.0);`
+              reflectedLight.directDiffuse = mix(stdCol, hsrCol, uStarRail);
+              reflectedLight.indirectDiffuse = vec3(0.0);
+            }`
           );
       };
       mat.needsUpdate = true;
@@ -727,8 +820,137 @@
       armWavePhase: 0, // -1..1
     };
     let modeIdle3d = true;
+    let modeStagger3d = false;
     let modeWave3d = false;
     let modeTurn3d = false;
+    let staggerStartSec = 0;
+
+    // Native 3D Blendshape (Morph Target) & 3D Eye Gaze State
+    const nativeMorphMeshes = [];
+    const nativeFaceParams = {
+      ParamEyeLOpen: 1.0,
+      ParamEyeROpen: 1.0,
+      ParamEyeLSmile: 0.0,
+      ParamEyeRSmile: 0.0,
+      ParamEyeBallX: 0.0,
+      ParamEyeBallY: 0.0,
+      ParamMouthOpenY: 0.0,
+      ParamMouthForm: 0.0,
+      ParamCheek: 0.0,
+      BrowUp: 0.0,
+      BrowSad: 0.0,
+      BrowAngry: 0.0,
+    };
+    const nativeMorphCurrent = {
+      Blink_L: 0, Blink_R: 0, Smile_Eyes: 0,
+      Mouth_A: 0, Mouth_O: 0, Mouth_Smile: 0,
+      Brow_Up: 0, Brow_Sad: 0, Brow_Angry: 0,
+    };
+    let activeNativeExpr = 'Neutral';
+    let autoBlinkTimer = 2.6;
+    let autoBlinkVal = 0.0;
+
+    const NATIVE_EXPR_PRESETS = {
+      Neutral:       { label: '自然待机', morphs: {} },
+      GentleSmile:   { label: '温柔微笑', morphs: { Mouth_Smile: 0.35, Smile_Eyes: 0.18 } },
+      BigHappySmile: { label: '开心大笑', morphs: { Smile_Eyes: 1.0, Mouth_Smile: 0.92, Mouth_A: 0.25 } },
+      WinkLeft:      { label: '左眼眨眼', morphs: { Blink_L: 1.0, Mouth_Smile: 0.60 } },
+      WinkRight:     { label: '右眼眨眼', morphs: { Blink_R: 1.0, Mouth_Smile: 0.60 } },
+      Surprised:     { label: '元气惊讶', morphs: { Mouth_O: 0.88, Brow_Up: 1.0 } },
+      Worried:       { label: '委屈巴巴', morphs: { Brow_Sad: 1.0, Mouth_O: 0.28 } },
+      Angry:         { label: '傲娇生气', morphs: { Brow_Angry: 1.0, Mouth_A: 0.42 } },
+    };
+
+    // Real-Time 60fps Damped Spring-Bone Physics State (TwinTails, Cyber-Tail, Fox Ears, Bangs!)
+    const springChains = []; // { name, bones:[{bone,rest}], stiffness, damping, gainYaw, gainPitch, gainRoll, phaseOffset, amp, state:[{x,z,vx,vz}] }
+    let prevHeadYaw = 0, prevHeadPitch = 0, prevHeadRoll = 0, prevBodyYaw = 0;
+
+    function initSpringChains() {
+      springChains.length = 0;
+      const collectChain = (prefix, maxN) => {
+        const list = [];
+        for (let i = 1; i <= maxN; i++) {
+          const hit = findBone(`${prefix}_${String(i).padStart(2, '0')}`, `${prefix}${String(i).padStart(2, '0')}`);
+          if (hit) list.push(hit);
+        }
+        return list;
+      };
+      const ttL = collectChain('TwinTail_L', 12);
+      const ttR = collectChain('TwinTail_R', 12);
+      const cTail = collectChain('Tail', 16);
+      const earL = findBone('Ear_L');
+      const earR = findBone('Ear_R');
+      const bangC = findBone('Bang_C');
+      const sideL = findBone('SideLock_L');
+      const sideR = findBone('SideLock_R');
+
+      if (ttL.length) springChains.push({
+        name: 'TwinTail_L', items: ttL, stiffness: 36, damping: 6.2, gainYaw: 0.22, gainRoll: 0.34, gainPitch: 0.16,
+        breezeAmp: 2.4, breezeFreq: 1.35, sideSign: 1, states: ttL.map(() => ({ rx: 0, rz: 0, vx: 0, vz: 0 })),
+      });
+      if (ttR.length) springChains.push({
+        name: 'TwinTail_R', items: ttR, stiffness: 36, damping: 6.2, gainYaw: 0.22, gainRoll: 0.34, gainPitch: 0.16,
+        breezeAmp: 2.4, breezeFreq: 1.42, sideSign: -1, states: ttR.map(() => ({ rx: 0, rz: 0, vx: 0, vz: 0 })),
+      });
+      if (cTail.length) springChains.push({
+        name: 'CyberTail', items: cTail, stiffness: 28, damping: 5.0, gainYaw: 0.30, gainRoll: 0.22, gainPitch: 0.12,
+        breezeAmp: 3.2, breezeFreq: 1.55, sideSign: 1, states: cTail.map(() => ({ rx: 0, rz: 0, vx: 0, vz: 0 })),
+      });
+      if (earL) springChains.push({
+        name: 'Ear_L', items: [earL], stiffness: 78, damping: 8.5, gainYaw: 0.18, gainRoll: 0.25, gainPitch: 0.20,
+        breezeAmp: 1.2, breezeFreq: 1.8, sideSign: 1, states: [{ rx: 0, rz: 0, vx: 0, vz: 0 }],
+      });
+      if (earR) springChains.push({
+        name: 'Ear_R', items: [earR], stiffness: 78, damping: 8.5, gainYaw: 0.18, gainRoll: 0.25, gainPitch: 0.20,
+        breezeAmp: 1.2, breezeFreq: 1.9, sideSign: -1, states: [{ rx: 0, rz: 0, vx: 0, vz: 0 }],
+      });
+      if (bangC) springChains.push({
+        name: 'Bang_C', items: [bangC], stiffness: 64, damping: 9.0, gainYaw: 0.12, gainRoll: 0.16, gainPitch: 0.15,
+        breezeAmp: 0.7, breezeFreq: 1.6, sideSign: 1, states: [{ rx: 0, rz: 0, vx: 0, vz: 0 }],
+      });
+      if (sideL) springChains.push({
+        name: 'SideLock_L', items: [sideL], stiffness: 48, damping: 7.2, gainYaw: 0.16, gainRoll: 0.26, gainPitch: 0.14,
+        breezeAmp: 1.4, breezeFreq: 1.5, sideSign: 1, states: [{ rx: 0, rz: 0, vx: 0, vz: 0 }],
+      });
+      if (sideR) springChains.push({
+        name: 'SideLock_R', items: [sideR], stiffness: 48, damping: 7.2, gainYaw: 0.16, gainRoll: 0.26, gainPitch: 0.14,
+        breezeAmp: 1.4, breezeFreq: 1.55, sideSign: -1, states: [{ rx: 0, rz: 0, vx: 0, vz: 0 }],
+      });
+    }
+
+    function applyBoneLocalDelta(bone, rest, rxDeg, ryDeg, rzDeg) {
+      _eTmp.set(
+        THREE.MathUtils.degToRad(rxDeg),
+        THREE.MathUtils.degToRad(ryDeg),
+        THREE.MathUtils.degToRad(rzDeg),
+        'YXZ'
+      );
+      _qTmp.setFromEuler(_eTmp);
+      bone.quaternion.copy(rest).multiply(_qTmp);
+    }
+
+    // Staggered cinema reaction beat (@manaimovie timing: Ear +0.12s -> Eye Gaze +0.25s -> Head/Body Turn + Smile!)
+    function evalStaggeredShow(tElapsed) {
+      const cyc = ((tElapsed % 4.6) + 4.6) % 4.6;
+      const ss = (a, b, x) => { const u = Math.max(0, Math.min(1, (x - a) / Math.max(b - a, 1e-4))); return u * u * (3 - 2 * u); };
+      // Beat 1: Fox Ears perk & playful twitch right at t=0.08..0.48s and during happy laugh!
+      const earTwitch = Math.sin(Math.min(Math.max(cyc - 0.08, 0), 0.42) / 0.42 * Math.PI) * 14.0
+                      + Math.sin(Math.min(Math.max(cyc - 1.35, 0), 0.55) / 0.55 * Math.PI * 2.0) * 6.5;
+      // Beat 2: Eye Gaze darts viewer-left first at t=0.22..0.75s, then returns to camera!
+      const gazeIn = ss(0.22, 0.48, cyc) * (1.0 - ss(2.85, 3.35, cyc));
+      const gazeX = -0.78 * gazeIn * (1.0 - 0.55 * ss(0.85, 1.30, cyc));
+      // Beat 3: Head & Torso gracefully turn & tilt with follow-through at t=0.45..3.5s
+      const turnEnv = ss(0.45, 1.25, cyc) * (1.0 - ss(2.95, 3.85, cyc));
+      const hYaw = -24.0 * turnEnv;
+      const hRoll = 9.5 * turnEnv;
+      const hPitch = -4.5 * turnEnv + Math.sin(cyc * 2.8) * 1.6 * turnEnv;
+      const bYaw = -9.5 * ss(0.60, 1.38, cyc) * (1.0 - ss(3.05, 3.95, cyc));
+      // Beat 4: Cheerful wave + radiant BigHappySmile (⌒ ⌒) at t=1.25..2.85s
+      const waveEnv = ss(0.85, 1.35, cyc) * (1.0 - ss(2.75, 3.45, cyc));
+      const wavePhase = Math.sin(cyc * 7.0) * waveEnv;
+      const smileEnv = ss(1.22, 1.55, cyc) * (1.0 - ss(2.70, 3.10, cyc));
+      return { earTwitch, gazeX, hYaw, hRoll, hPitch, bYaw, armR: waveEnv, wavePhase, smileEnv };
+    }
 
     const normBoneKey = (n) => (n || '').replace(/[.\s_-]/g, '').toLowerCase();
     const bones = new Map();     // normKey -> THREE.Bone
@@ -781,7 +1003,7 @@
       bone.updateMatrixWorld(true);
     }
 
-    function apply3DBones(timeSec, trackData) {
+    function apply3DBones(timeSec, trackData, dt = 0.016) {
       if (!modelRoot) return;
       for (const [k, b] of bones) {
         const rq = restQuats.get(k);
@@ -797,12 +1019,21 @@
       let bRoll = 0;
       let armR = bonePose.armRaiseR;
       let wave = bonePose.armWavePhase;
+      let stag = null;
 
       if (trackData) {
         hYaw += (trackData.ParamAngleX ?? 0) * 1.15;
         hPitch += -(trackData.ParamAngleY ?? 0) * 0.95;
         hRoll += -(trackData.ParamAngleZ ?? 0) * 0.90;
         bYaw += (trackData.ParamBodyAngleX ?? 0) * 0.95;
+      } else if (modeStagger3d) {
+        stag = evalStaggeredShow(timeSec - staggerStartSec);
+        hYaw += stag.hYaw;
+        hPitch += stag.hPitch;
+        hRoll += stag.hRoll;
+        bYaw += stag.bYaw;
+        armR = Math.max(armR, stag.armR);
+        wave = stag.wavePhase;
       } else if (modeTurn3d) {
         hYaw += Math.sin(timeSec * 1.1) * 32;
         hPitch += Math.sin(timeSec * 0.7) * 10;
@@ -825,16 +1056,130 @@
       setBoneWorldDelta(['NeckTwist01', 'Neck'], hPitch * 0.25, hYaw * 0.25, hRoll * 0.20);
       setBoneWorldDelta(['Head'], hPitch * 0.75, hYaw * 0.75, hRoll * 0.80);
 
-      // Right arm (-X side): cute natural bent-elbow greeting wave (respects auto-rig shoulder envelope!)
+      // Right arm (-X side): cute natural bent-elbow greeting wave
       const lift = armR;
       const idleSwing = modeIdle3d ? Math.sin(timeSec * 1.45) * 1.6 : 0;
-      setBoneWorldDelta(['R_Upperarm', 'UpperArm.R', 'RightArm'], -lift * 24 + idleSwing, lift * 8, -lift * 34 + (1 - lift) * 14);
+      setBoneWorldDelta(['R_Upperarm', 'UpperArm.R', 'RightArm'], -lift * 24 + idleSwing, lift * 8, -lift * 34 + (1 - lift) * (isNative3dMode ? 4 : 14));
       setBoneWorldDelta(['R_Forearm', 'Forearm.R', 'RightForeArm'], -lift * 48, lift * 12, -lift * 72 + wave * lift * 16);
       setBoneWorldDelta(['R_Hand', 'Hand.R', 'RightHand'], -lift * 12, 0, wave * lift * 12);
 
       // Left arm (+X side): relaxed natural pose
-      setBoneWorldDelta(['L_Upperarm', 'UpperArm.L', 'LeftArm'], -idleSwing, 0, -14);
+      setBoneWorldDelta(['L_Upperarm', 'UpperArm.L', 'LeftArm'], -idleSwing, 0, isNative3dMode ? -4 : -14);
       setBoneWorldDelta(['L_Forearm', 'Forearm.L', 'LeftForeArm'], -6, 0, -4);
+
+      // Native 3D Eye Gaze Bones (Eye_L / Eye_R)
+      if (isNative3dMode || bones.has('eyel')) {
+        let gx = nativeFaceParams.ParamEyeBallX;
+        let gy = nativeFaceParams.ParamEyeBallY;
+        if (trackData) {
+          gx = trackData.ParamEyeBallX ?? gx;
+          gy = trackData.ParamEyeBallY ?? gy;
+        } else if (stag) {
+          gx = stag.gazeX;
+        } else if (modeIdle3d && Math.abs(gx) < 0.01 && Math.abs(gy) < 0.01) {
+          gx = Math.sin(timeSec * 0.55) * 0.18;
+          gy = Math.sin(timeSec * 0.90) * 0.08;
+        }
+        setBoneWorldDelta(['Eye_L'], -gy * 7.5, gx * 13.0, 0);
+        setBoneWorldDelta(['Eye_R'], -gy * 7.5, gx * 13.0, 0);
+      }
+
+      // Real-Time 60fps Damped Spring-Bone Secondary Physics (TwinTails, Cyber-Tail, Fox Ears, Bangs!)
+      const safeDt = Math.max(0.004, Math.min(dt, 0.035));
+      const dYaw = (hYaw - prevHeadYaw) / safeDt;
+      const dPitch = (hPitch - prevHeadPitch) / safeDt;
+      const dRoll = (hRoll - prevHeadRoll) / safeDt;
+      const dBodyYaw = (bYaw - prevBodyYaw) / safeDt;
+      prevHeadYaw = hYaw; prevHeadPitch = hPitch; prevHeadRoll = hRoll; prevBodyYaw = bYaw;
+
+      for (const ch of springChains) {
+        const isTail = ch.name === 'CyberTail';
+        const isEar = ch.name.startsWith('Ear_');
+        const impulseZ = -(isTail ? dBodyYaw : dYaw) * ch.gainYaw - dRoll * ch.gainRoll;
+        const impulseX = dPitch * ch.gainPitch;
+        for (let i = 0; i < ch.items.length; i++) {
+          const st = ch.states[i];
+          const frac = (i + 1) / ch.items.length;
+          const phase = i * 0.45;
+          const breezeZ = Math.sin(timeSec * ch.breezeFreq - phase) * ch.breezeAmp * (0.4 + 0.7 * frac) * ch.sideSign;
+          const breezeX = Math.cos(timeSec * (ch.breezeFreq * 0.85) - phase) * ch.breezeAmp * 0.45 * frac;
+          // Target static gravity/pose offset + ear twitch impulse
+          let targetZ = breezeZ - hRoll * (isTail ? 0.05 : 0.14) * frac;
+          let targetX = breezeX - hPitch * (isTail ? 0.04 : 0.09) * frac;
+          if (isEar && stag) {
+            targetZ += stag.earTwitch * ch.sideSign;
+            targetX -= stag.earTwitch * 0.35;
+          }
+          // Cascading whip lag from parent bone acceleration
+          const whip = 0.6 + 0.8 * frac;
+          const ax = (targetX - st.rx) * ch.stiffness - st.vx * ch.damping + Math.max(-240, Math.min(240, impulseX * whip * 0.25));
+          const az = (targetZ - st.rz) * ch.stiffness - st.vz * ch.damping + Math.max(-280, Math.min(280, impulseZ * whip * 0.28));
+          st.vx += ax * safeDt;
+          st.vz += az * safeDt;
+          st.rx = Math.max(-22, Math.min(22, st.rx + st.vx * safeDt));
+          st.rz = Math.max(-28, Math.min(28, st.rz + st.vz * safeDt));
+          applyBoneLocalDelta(ch.items[i].bone, ch.items[i].rest, st.rx, 0, st.rz);
+        }
+      }
+
+      // Drive Native 3D Blendshapes (Morph Targets) smoothly!
+      if (nativeMorphMeshes.length > 0) {
+        // Automatic natural blinking (every 3.4..5.2s)
+        if (!trackData && activeNativeExpr !== 'BigHappySmile') {
+          autoBlinkTimer -= safeDt;
+          if (autoBlinkTimer <= 0) {
+            autoBlinkTimer = 3.6 + ((Math.sin(timeSec * 13.7) * 0.5 + 0.5) * 1.8);
+          }
+          autoBlinkVal = autoBlinkTimer < 0.14 ? Math.sin((autoBlinkTimer / 0.14) * Math.PI) : 0.0;
+        } else {
+          autoBlinkVal = 0.0;
+        }
+
+        const presetM = NATIVE_EXPR_PRESETS[activeNativeExpr]?.morphs || {};
+        const targets = {
+          Blink_L: Math.max(presetM.Blink_L || 0, 1.0 - nativeFaceParams.ParamEyeLOpen, autoBlinkVal),
+          Blink_R: Math.max(presetM.Blink_R || 0, 1.0 - nativeFaceParams.ParamEyeROpen, autoBlinkVal),
+          Smile_Eyes: Math.max(presetM.Smile_Eyes || 0, nativeFaceParams.ParamEyeLSmile, nativeFaceParams.ParamEyeRSmile),
+          Mouth_A: Math.max(presetM.Mouth_A || 0, nativeFaceParams.ParamMouthOpenY),
+          Mouth_O: presetM.Mouth_O || 0,
+          Mouth_Smile: Math.max(presetM.Mouth_Smile || 0, Math.max(0, nativeFaceParams.ParamMouthForm)),
+          Brow_Up: presetM.Brow_Up || 0,
+          Brow_Sad: presetM.Brow_Sad || 0,
+          Brow_Angry: presetM.Brow_Angry || 0,
+        };
+        if (stag && stag.smileEnv > 0.01) {
+          targets.Smile_Eyes = Math.max(targets.Smile_Eyes, stag.smileEnv);
+          targets.Mouth_Smile = Math.max(targets.Mouth_Smile, stag.smileEnv * 0.92);
+          targets.Mouth_A = Math.max(targets.Mouth_A, stag.smileEnv * 0.25);
+        }
+        if (trackData) {
+          targets.Blink_L = 1.0 - (trackData.ParamEyeLOpen ?? 1.0);
+          targets.Blink_R = 1.0 - (trackData.ParamEyeROpen ?? 1.0);
+          targets.Smile_Eyes = Math.max(trackData.ParamEyeLSmile ?? 0, trackData.ParamEyeRSmile ?? 0);
+          targets.Mouth_A = Math.max(0, trackData.ParamMouthOpenY ?? 0);
+          targets.Mouth_Smile = Math.max(0, trackData.ParamMouthForm ?? 0);
+        }
+        // Smile_Eyes supersedes Blink so lashes arch up cleanly without double-deforming!
+        if (targets.Smile_Eyes > 0.1) {
+          targets.Blink_L *= (1.0 - targets.Smile_Eyes);
+          targets.Blink_R *= (1.0 - targets.Smile_Eyes);
+        }
+
+        const lerpK = Math.min(1.0, safeDt * 14.0);
+        for (const key of Object.keys(nativeMorphCurrent)) {
+          nativeMorphCurrent[key] += (targets[key] - nativeMorphCurrent[key]) * lerpK;
+        }
+        for (const mObj of nativeMorphMeshes) {
+          const dict = mObj.morphTargetDictionary;
+          const inf = mObj.morphTargetInfluences;
+          if (!dict || !inf) continue;
+          for (const [mName, idx] of Object.entries(dict)) {
+            if (mName in nativeMorphCurrent) {
+              inf[idx] = nativeMorphCurrent[mName];
+            }
+          }
+        }
+      }
     }
 
     // ------------------------------------------------------------------
@@ -998,7 +1343,8 @@
     ];
     FACE_SLIDER_DEFS.forEach(([pid, label, mn, mx, st, def]) => {
       faceSliderCtrls[pid] = addSlider(faceBox, label, mn, mx, st, def, (v) => {
-        face2d.setParam(pid, v, { manual: true });
+        if (pid in nativeFaceParams) nativeFaceParams[pid] = v;
+        if (face2d.model) face2d.setParam(pid, v, { manual: true });
       });
     });
 
@@ -1013,11 +1359,21 @@
     };
 
     const btnIdle3d = document.getElementById('btnIdle3d');
+    const btnStagger3d = document.getElementById('btnStagger3d');
     const btnWave3d = document.getElementById('btnWave3d');
     const btnTurn3d = document.getElementById('btnTurn3d');
     btnIdle3d.addEventListener('click', () => {
       modeIdle3d = !modeIdle3d;
       btnIdle3d.classList.toggle('active', modeIdle3d);
+    });
+    btnStagger3d.addEventListener('click', () => {
+      modeStagger3d = !modeStagger3d;
+      staggerStartSec = performance.now() / 1000;
+      btnStagger3d.classList.toggle('active', modeStagger3d);
+      if (modeStagger3d) {
+        modeTurn3d = false; btnTurn3d.classList.remove('active');
+        modeWave3d = false; btnWave3d.classList.remove('active');
+      }
     });
     btnWave3d.addEventListener('click', () => {
       modeWave3d = !modeWave3d;
@@ -1044,17 +1400,22 @@
     });
 
     document.getElementById('btnReset').addEventListener('click', () => {
-      face2d.resetAllParams();
-      for (const [pid, , , , , def] of FACE_SLIDER_DEFS) faceSliderCtrls[pid].set(def);
+      if (face2d.model) face2d.resetAllParams();
+      activeNativeExpr = 'Neutral';
+      for (const [pid, , , , , def] of FACE_SLIDER_DEFS) {
+        faceSliderCtrls[pid].set(def);
+        if (pid in nativeFaceParams) nativeFaceParams[pid] = def;
+      }
       for (const k of Object.keys(bonePose)) {
         bonePose[k] = 0;
         if (boneSliderCtrls[k]) boneSliderCtrls[k].set(0);
       }
+      modeStagger3d = false; btnStagger3d.classList.remove('active');
       modeWave3d = false; btnWave3d.classList.remove('active');
       modeTurn3d = false; btnTurn3d.classList.remove('active');
       modeIdle3d = true; btnIdle3d.classList.add('active');
       document.querySelectorAll('#exprGrid button').forEach((b) => b.classList.remove('active'));
-      applyCameraPreset('front');
+      applyCameraPreset(isNative3dMode ? 'full' : 'front');
     });
 
     // Webcam tracker
@@ -1087,44 +1448,60 @@
     let loadedOk = false;
     async function init() {
       try {
-        statusEl.textContent = '正在加载 2D 五官模型...';
-        await face2d.load(faceUrl);
-
-        // Populate expression buttons (only face-relevant expressions)
         const exprGrid = document.getElementById('exprGrid');
-        const labels = face2d.model?.metadata?.expression_labels_cn || {};
-        const showExprs = [
-          'Neutral', 'GentleSmile', 'BigHappySmile', 'ShyBlush',
-          'WinkLeft', 'WinkRight', 'Surprised', 'Pout',
-          'Worried', 'Angry', 'Sleepy', 'Smug', 'Curious',
-        ].filter((e) => face2d.model?.expressions?.[e]);
+        if (!isNative3dMode) {
+          statusEl.textContent = '正在加载 2D 五官模型...';
+          await face2d.load(faceUrl);
 
-        for (const ename of showExprs) {
-          const btn = document.createElement('button');
-          btn.textContent = labels[ename] || ename;
-          btn.dataset.expr = ename;
-          btn.addEventListener('click', () => {
-            if (ename === 'Neutral') {
+          const labels = face2d.model?.metadata?.expression_labels_cn || {};
+          const showExprs = [
+            'Neutral', 'GentleSmile', 'BigHappySmile', 'ShyBlush',
+            'WinkLeft', 'WinkRight', 'Surprised', 'Pout',
+            'Worried', 'Angry', 'Sleepy', 'Smug', 'Curious',
+          ].filter((e) => face2d.model?.expressions?.[e]);
+
+          for (const ename of showExprs) {
+            const btn = document.createElement('button');
+            btn.textContent = labels[ename] || ename;
+            btn.dataset.expr = ename;
+            btn.addEventListener('click', () => {
+              if (ename === 'Neutral') {
+                face2d.clearExpressions();
+                exprGrid.querySelectorAll('button').forEach((b) => b.classList.remove('active'));
+                return;
+              }
+              const next = !face2d.activeExpressions.has(ename);
               face2d.clearExpressions();
               exprGrid.querySelectorAll('button').forEach((b) => b.classList.remove('active'));
-              return;
-            }
-            const next = !face2d.activeExpressions.has(ename);
-            face2d.clearExpressions();
-            exprGrid.querySelectorAll('button').forEach((b) => b.classList.remove('active'));
-            if (next) {
-              face2d.setExpression(ename, true);
-              btn.classList.add('active');
-            }
-          });
-          exprGrid.appendChild(btn);
+              if (next) {
+                face2d.setExpression(ename, true);
+                btn.classList.add('active');
+              }
+            });
+            exprGrid.appendChild(btn);
+          }
+        } else {
+          // Native 3D Blendshape expression buttons!
+          for (const [ename, cfg] of Object.entries(NATIVE_EXPR_PRESETS)) {
+            const btn = document.createElement('button');
+            btn.textContent = cfg.label;
+            btn.dataset.expr = ename;
+            if (ename === 'Neutral') btn.classList.add('active');
+            btn.addEventListener('click', () => {
+              activeNativeExpr = ename;
+              exprGrid.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.expr === ename));
+            });
+            exprGrid.appendChild(btn);
+          }
         }
 
-        statusEl.textContent = '正在加载 3D 无脸素体与校准参数...';
-        try {
-          const mr = await fetch(metaUrl);
-          if (mr.ok) glbMeta = await mr.json();
-        } catch (_) {}
+        statusEl.textContent = isNative3dMode ? '正在加载原生 3D 二次元角色 (GLB)...' : '正在加载 3D 无脸素体与校准参数...';
+        if (!isNative3dMode) {
+          try {
+            const mr = await fetch(metaUrl);
+            if (mr.ok) glbMeta = await mr.json();
+          } catch (_) {}
+        }
 
         const loader = new GLTFLoader();
         const gltf = await loader.loadAsync(glbUrl);
@@ -1136,6 +1513,12 @@
           modelRoot.scale.setScalar(glbMeta.model_scale);
         }
         scene.add(modelRoot);
+        modelRoot.updateMatrixWorld(true);
+        const modelBox = new THREE.Box3().setFromObject(modelRoot);
+        const modelH = Math.max(0.5, modelBox.max.y - modelBox.min.y);
+        const autoEyeY = modelBox.min.y + modelH * 0.878;
+        const hairYMin = modelBox.min.y + modelH * 0.72;
+        const hairYMax = modelBox.max.y * 0.99;
 
         // Setup built-in GLB AnimationMixer clips (e.g. Tripo idle / bow / agree / fold_arms / kick)
         const ANIM_LABELS_CN = {
@@ -1207,69 +1590,90 @@
             const k = normBoneKey(obj.name);
             bones.set(k, obj);
             restQuats.set(k, obj.quaternion.clone());
-            if (k.includes('head') && !headBone) headBone = obj;
+            if (k === 'head' || (k.includes('head') && !headBone)) headBone = obj;
           }
           if (obj.isMesh) {
             const nameLow = (obj.name || '').toLowerCase();
+            if (obj.morphTargetDictionary && obj.morphTargetInfluences) {
+              nativeMorphMeshes.push(obj);
+            }
             const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
             let objIsFace = false;
             const bb = obj.geometry?.boundingBox || (obj.geometry?.computeBoundingBox(), obj.geometry?.boundingBox);
-            const eyeYRef = glbMeta?.landmarks?.eye_center?.[1] || 0.85;
-            const looksLikeUpperHair = !!(bb && bb.max.y > eyeYRef * 0.96);
+            const eyeYRef = glbMeta?.landmarks?.eye_center?.[1] || autoEyeY;
+            const isEyeObj = nameLow.startsWith('eye_') || nameLow.includes('iris');
+            const isFacialDetailObj = isEyeObj || nameLow.startsWith('lash') || nameLow.startsWith('brow_') || nameLow.startsWith('lidcrease') || nameLow.startsWith('mouth_') || nameLow.startsWith('humanear');
+            const isHairObj = nameLow.includes('hair') || nameLow.includes('twintail') || nameLow.includes('foxear') || (!isNative3dMode && !!(bb && bb.max.y > eyeYRef * 0.96));
+            const isSkinObj = nameLow.includes('head_face') || nameLow.includes('body_torso') || nameLow.startsWith('arm_') || nameLow.startsWith('hand_') || nameLow.startsWith('leg_') || nameLow.startsWith('humanear');
+
             for (const m of mats) {
               if (!m) continue;
-              // Upgrade every 3D texture to 16x anisotropic filtering for razor-sharp hair, stripes & face angles!
               if (m.map) {
                 m.map.anisotropy = maxAniso;
                 m.map.needsUpdate = true;
               }
               const mLow = (m.name || '').toLowerCase();
-              const isFace =
+              const isEmissiveMat = (m.emissive && (m.emissive.r + m.emissive.g + m.emissive.b) > 0.08 && (m.emissiveIntensity ?? 1.0) > 0.25)
+                                 || mLow.includes('glow') || nameLow.includes('cyangem') || nameLow.includes('cyancharm') || nameLow.includes('tailcrystal');
+              const isFaceProj = !isNative3dMode && (
                 (faceMatHint && (mLow === faceMatHint || mLow.includes(faceMatHint))) ||
                 (faceNodeHint && (nameLow === faceNodeHint || nameLow.startsWith(faceNodeHint + '_'))) ||
                 (faceMeshHint && nameLow.includes(faceMeshHint)) ||
                 mLow.includes('face_projection') ||
-                nameLow.includes('face.continuous');
-              if (isFace) {
+                nameLow.includes('face.continuous')
+              );
+              if (isFaceProj) {
                 patchFaceMaterial(m);
                 patchedCount++;
                 objIsFace = true;
               } else {
-                patchBodyAnimeCel(m, looksLikeUpperHair);
+                patchBodyAnimeCel(m, {
+                  isHair: isHairObj,
+                  isEye: isEyeObj || mLow.includes('iris'),
+                  isSkin: isSkinObj || mLow.includes('skin'),
+                  isEmissive: isEmissiveMat,
+                  hairYMin,
+                  hairYMax,
+                });
               }
             }
-            const isUpperHair = !objIsFace && looksLikeUpperHair;
-            // Enable real-time 3D bangs-cast-shadow onto face & chin-cast-shadow onto neck!
-            obj.castShadow = true;
-            // Hair strands cast crisp shadows onto face/neck without messy hair-on-hair shadow acne
-            obj.receiveShadow = objIsFace || !isUpperHair;
-            meshesToOutline.push(obj);
+            // Facial features (eyes, lashes, brows, mouth) NEVER cast harsh shadows onto cheeks!
+            obj.castShadow = !isFacialDetailObj;
+            obj.receiveShadow = isNative3dMode ? (!isHairObj && !isFacialDetailObj && !nameLow.includes('head_face')) : (objIsFace || !isHairObj);
+
+            // Region-Aware Outline Suppression (@manaimovie: 目と口は控えめに — ZERO outlines on eyes/lashes/brows/mouth/glow gems, ultra-delicate 0.42x on bare skin/face!)
+            const skipOutline = isFacialDetailObj || nameLow.includes('cyangem') || nameLow.includes('cyancharm') || nameLow.includes('tailcrystal') || nameLow.includes('garter_clasp') || nameLow.includes('hair_pin');
+            if (!skipOutline) {
+              const weightMul = isSkinObj ? 0.42 : (isHairObj ? 1.08 : 0.95);
+              meshesToOutline.push({ mesh: obj, weightMul });
+            }
           }
         });
 
-        // Add ultra-fine anime cel outline:
+        // Add region-aware ultra-fine anime cel outline:
         //   - Standard mode: uniform warm-brown outline
-        //   - Star Rail mode: albedo-tinted colored inner outline (hair=warm brown, collar=deep slate, skin=peach-brown!)
-        const outlineThickness = 0.00072 / (glbMeta?.model_scale || 1.0);
+        //   - Star Rail mode: albedo-tinted colored inner outline (hair=warm brown, outfit=deep slate, face=0.42x delicate!)
+        const baseOutlineThickness = (isNative3dMode ? 0.00115 : 0.00072) / (glbMeta?.model_scale || 1.0);
         const outlineMatCache = new Map();
-        function getOutlineMaterialFor(srcMesh) {
+        function getOutlineMaterialFor(srcMesh, weightMul = 1.0) {
           const srcMat = Array.isArray(srcMesh.material) ? srcMesh.material[0] : srcMesh.material;
           const mapTex = srcMat?.map || null;
-          const cacheKey = mapTex ? mapTex.uuid : 'nomap';
+          const thick = baseOutlineThickness * weightMul;
+          const cacheKey = `${mapTex ? mapTex.uuid : (srcMat?.color?.getHexString() || 'nomap')}_${thick.toFixed(6)}`;
           if (outlineMatCache.has(cacheKey)) return outlineMatCache.get(cacheKey);
           const oMat = new THREE.MeshBasicMaterial({
-            color: new THREE.Color(0xffffff),
+            color: mapTex ? new THREE.Color(0xffffff) : (srcMat?.color ? srcMat.color.clone() : new THREE.Color(0x665560)),
             map: mapTex,
             side: THREE.BackSide,
             transparent: true,
-            opacity: 0.56,
+            opacity: weightMul < 0.6 ? 0.44 : 0.62,
             depthWrite: true,
           });
           oMat.onBeforeCompile = (shader) => {
             shader.uniforms.uStarRail = styleUniforms.uStarRail;
             shader.vertexShader = shader.vertexShader.replace(
               '#include <begin_vertex>',
-              `#include <begin_vertex>\ntransformed += normalize(objectNormal) * ${outlineThickness.toFixed(6)};`
+              `#include <begin_vertex>\ntransformed += normalize(objectNormal) * ${thick.toFixed(6)};`
             );
             shader.fragmentShader = shader.fragmentShader
               .replace('#include <common>', `#include <common>\nuniform float uStarRail;`)
@@ -1277,7 +1681,6 @@
                 '#include <map_fragment>',
                 `#include <map_fragment>
                 vec3 stdOutline = vec3(0.353, 0.275, 0.282);
-                // HSR colored outline: deepen & gently warm-saturate each part's own texture albedo!
                 vec3 hsrOutline = clamp(diffuseColor.rgb * vec3(0.42, 0.34, 0.38), vec3(0.06), vec3(0.48));
                 diffuseColor.rgb = mix(stdOutline, hsrOutline, uStarRail);`
               );
@@ -1285,8 +1688,8 @@
           outlineMatCache.set(cacheKey, oMat);
           return oMat;
         }
-        for (const srcMesh of meshesToOutline) {
-          const oMat = getOutlineMaterialFor(srcMesh);
+        for (const { mesh: srcMesh, weightMul } of meshesToOutline) {
+          const oMat = getOutlineMaterialFor(srcMesh, weightMul);
           let om;
           if (srcMesh.isSkinnedMesh) {
             om = new THREE.SkinnedMesh(srcMesh.geometry, oMat);
@@ -1303,14 +1706,28 @@
           outlineMeshes.push(om);
         }
 
-        calibrateProjection();
-        // Activate structural anime face cues (nose shadow, eye-socket crease, aegyo-sal, rosy blush) by default!
-        if (faceSliderCtrls.ParamCheek) {
-          face2d.setParam('ParamCheek', 0.76, { manual: true });
-          faceSliderCtrls.ParamCheek.set(0.76);
+        initSpringChains();
+
+        if (!isNative3dMode) {
+          calibrateProjection();
+          if (faceSliderCtrls.ParamCheek) {
+            face2d.setParam('ParamCheek', 0.76, { manual: true });
+            faceSliderCtrls.ParamCheek.set(0.76);
+          }
+          statusEl.textContent = `就绪 · 3D素体 (${bones.size}骨) + 2D五官 (${face2d.meshes.length}层) · 投影面片×${patchedCount}`;
+        } else {
+          // Auto-frame camera presets for Native 3D Anime Character!
+          const ey = autoEyeY;
+          CAM_PRESETS.front   = { pos: [0.00, ey + 0.01, 0.68], target: [0.00, ey - 0.02, 0.00] };
+          CAM_PRESETS.left34  = { pos: [-0.46, ey + 0.01, 0.74], target: [0.00, ey - 0.06, 0.00] };
+          CAM_PRESETS.right34 = { pos: [0.46, ey + 0.01, 0.74], target: [0.00, ey - 0.06, 0.00] };
+          CAM_PRESETS.full    = { pos: [0.00, modelH * 0.56, modelH * 2.25], target: [0.00, modelH * 0.52, 0.00] };
+          CAM_PRESETS.back    = { pos: [0.00, modelH * 0.56, -modelH * 2.15], target: [0.00, modelH * 0.52, 0.00] };
+          CAM_PRESETS.high    = { pos: [0.00, ey + 0.36, 0.66], target: [0.00, ey - 0.04, 0.00] };
+          applyCameraPreset('full');
+          statusEl.textContent = `就绪 · 原生3D二次元 (${bones.size}骨 · ${springChains.length}组物理链 · ${nativeMorphMeshes.length}形态键网格)`;
         }
         loadedOk = true;
-        statusEl.textContent = `就绪 · 3D素体 (${bones.size}骨) + 2D五官 (${face2d.meshes.length}层) · 投影面片×${patchedCount}`;
       } catch (err) {
         console.error(err);
         statusEl.textContent = `加载失败: ${err.message}`;
@@ -1357,11 +1774,11 @@
         faceTex.needsUpdate = true;
       }
 
-      // Step 3D skeleton (built-in GLB clip OR manual/webcam bones) & update head-local camera view vector
+      // Step 3D skeleton (built-in GLB clip OR manual/webcam bones + spring physics)
       if (mixer && activeClipAction && !track) {
         mixer.update(dt);
       } else {
-        apply3DBones(now / 1000, track);
+        apply3DBones(now / 1000, track, dt);
       }
       if (modelRoot) {
         modelRoot.updateMatrixWorld(true);
@@ -1390,9 +1807,59 @@
     // Verification & scripting handle
     window.__euclid3d = {
       isReady: () => loadedOk,
+      setCamera: (pos, target) => {
+        camera.position.set(pos[0], pos[1], pos[2]);
+        controls.target.set(target[0], target[1], target[2]);
+        controls.update();
+      },
+      stepRenderFrame: (dt, tSec, bgHex = null) => {
+        if (bgHex !== null) renderer.setClearColor(bgHex, 1.0);
+        if (face2d.model) {
+          face2d.step(dt, { ParamAngleX: 0, ParamAngleY: 0, ParamAngleZ: 0, ParamBodyAngleX: 0, ParamBodyAngleY: 0, ParamBodyAngleZ: 0 });
+          face2d.render();
+          faceTex.needsUpdate = true;
+        }
+        if (mixer && activeClipAction) {
+          mixer.update(dt);
+        } else {
+          apply3DBones(tSec, null, dt);
+        }
+        if (modelRoot) {
+          modelRoot.updateMatrixWorld(true);
+          if (headBone) {
+            _mInv.copy(headBone.matrixWorld).invert();
+            _vCamLocal.copy(camera.position).applyMatrix4(_mInv).sub(_vHeadCenter).normalize();
+            if (projUniforms.uAxisXFront.value > 0.5) {
+              projUniforms.uViewDirHead.value.set(-_vCamLocal.z, _vCamLocal.y, _vCamLocal.x);
+            } else {
+              projUniforms.uViewDirHead.value.copy(_vCamLocal);
+            }
+            const lLoc = _vCamLocal.copy(styleUniforms.uLightDirWorld.value).transformDirection(_mInv).normalize();
+            if (projUniforms.uAxisXFront.value > 0.5) {
+              styleUniforms.uLightDirHead.value.set(-lLoc.z, lLoc.y, lLoc.x);
+            } else {
+              styleUniforms.uLightDirHead.value.copy(lLoc);
+            }
+          }
+        }
+        controls.update();
+        renderer.render(scene, camera);
+      },
+      resizeCanvas: (w, h) => {
+        camera.aspect = w / Math.max(h, 1);
+        camera.updateProjectionMatrix();
+        renderer.setPixelRatio(1);
+        renderer.setSize(w, h, false);
+      },
       setCameraPreset: (k) => applyCameraPreset(k),
+      setBackdrop: (m) => applyBackdrop(m),
       setStyle: (m) => applyRenderStyle(m),
       setLightAngle: (deg) => { styleState.lightAngleDeg = deg; lightAngleCtrl.set(deg); updateKeyLightFromAngle(); },
+      setStaggerShow: (on, tOffset = 0) => {
+        modeStagger3d = !!on;
+        staggerStartSec = (performance.now() / 1000) - tOffset;
+        btnStagger3d.classList.toggle('active', modeStagger3d);
+      },
       playClip: (name) => { if (window.__playGlbClip) window.__playGlbClip(name); },
       seekClip: (sec) => {
         if (mixer && activeClipAction) {
@@ -1406,20 +1873,37 @@
       setPose: (patch) => {
         if (window.__playGlbClip) window.__playGlbClip(null);
         modeIdle3d = false;
+        modeStagger3d = false;
         modeWave3d = false;
         modeTurn3d = false;
         Object.assign(bonePose, patch);
       },
       setExpression: (name) => {
-        face2d.clearExpressions();
-        if (name && name !== 'Neutral') face2d.setExpression(name, true);
+        if (isNative3dMode) {
+          activeNativeExpr = name || 'Neutral';
+          document.querySelectorAll('#exprGrid button').forEach((b) => b.classList.toggle('active', b.dataset.expr === activeNativeExpr));
+          // Snap morphs immediately when driven programmatically for screenshots!
+          const presetM = NATIVE_EXPR_PRESETS[activeNativeExpr]?.morphs || {};
+          for (const key of Object.keys(nativeMorphCurrent)) {
+            nativeMorphCurrent[key] = presetM[key] || 0;
+          }
+        } else if (face2d.model) {
+          face2d.clearExpressions();
+          if (name && name !== 'Neutral') face2d.setExpression(name, true);
+        }
       },
-      setFaceParam: (pid, val) => face2d.setParam(pid, val, { manual: true }),
+      setFaceParam: (pid, val) => {
+        if (pid in nativeFaceParams) nativeFaceParams[pid] = val;
+        if (face2d.model) face2d.setParam(pid, val, { manual: true });
+      },
       setProj: (patch) => { Object.assign(projState, patch); updateProjectionUniforms(); },
       setPipVisible: (vis) => pipWrap.classList.toggle('hidden', !vis),
       getStatus: () => ({
         ready: loadedOk,
+        native3d: isNative3dMode,
         bones: bones.size,
+        springChains: springChains.length,
+        morphMeshes: nativeMorphMeshes.length,
         faceLayers: face2d.meshes.length,
         status: statusEl.textContent,
       }),
