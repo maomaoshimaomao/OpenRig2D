@@ -648,6 +648,21 @@
                   diffuseColor.rgb = mix(diffuseColor.rgb, sO.rgb, clamp(sO.a * mouthOW * isMouthZone, 0.0, 1.0));
                 }
               }
+            } else if (uIsHair > 0.5 && uHasFaceExpr > 0.5 && vBindPosHsr.z > 0.135) {
+              // Dissolve any dark baked outer-eyelash corner glued onto Hair_Main when that eye closes (never touches bright silver hair!)
+              vec2 fuv = (vBindPosHsr.xy - uFaceExprMeta.xy) / max(uFaceExprMeta.z, 0.01);
+              if (fuv.x > 0.12 && fuv.x < 0.88 && fuv.y > 0.52 && fuv.y < 0.70) {
+                float sideL = smoothstep(0.47, 0.53, fuv.x);
+                float closeW = max(mix(uExprWeights1.y, uExprWeights1.x, sideL), uExprWeights1.z);
+                if (closeW > 0.01) {
+                  float hLuma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+                  float darkLashM = smoothstep(0.32, 0.12, hLuma);
+                  vec4 sEye = uExprWeights1.z > mix(uExprWeights1.y, uExprWeights1.x, sideL)
+                    ? texture2D(uExprHappyTex, fuv)
+                    : texture2D(uExprBlinkTex, fuv);
+                  diffuseColor.rgb = mix(diffuseColor.rgb, sEye.rgb, clamp(darkLashM * sEye.a * closeW, 0.0, 1.0));
+                }
+              }
             }
             gAnimeBodyLin = diffuseColor.rgb;`
           )
@@ -1163,12 +1178,13 @@
       setBoneWorldDelta(['NeckTwist01', 'Neck'], hPitch * 0.25, hYaw * 0.25, hRoll * 0.20);
       setBoneWorldDelta(['Head'], hPitch * 0.75, hYaw * 0.75, hRoll * 0.80);
 
-      // Right arm (-X side): cute natural bent-elbow greeting wave
+      // Right arm (-X side): graceful, cute anime idol greeting wave (gentle clavicle assist + smooth bent elbow!)
       const lift = armR;
-      const idleSwing = modeIdle3d ? Math.sin(timeSec * 1.45) * 1.6 : 0;
-      setBoneWorldDelta(['R_Upperarm', 'UpperArm.R', 'RightArm'], -lift * 24 + idleSwing, lift * 8, -lift * 34 + (1 - lift) * (isNative3dMode ? 4 : 14));
-      setBoneWorldDelta(['R_Forearm', 'Forearm.R', 'RightForeArm'], -lift * 48, lift * 12, -lift * 72 + wave * lift * 16);
-      setBoneWorldDelta(['R_Hand', 'Hand.R', 'RightHand'], -lift * 12, 0, wave * lift * 12);
+      const idleSwing = modeIdle3d ? Math.sin(timeSec * 1.45) * 1.4 : 0;
+      setBoneWorldDelta(['R_Clavicle', 'Clavicle.R', 'RightShoulder'], -lift * 4, lift * 4, -lift * 10);
+      setBoneWorldDelta(['R_Upperarm', 'UpperArm.R', 'RightArm'], -lift * 30 + idleSwing, lift * 12, -lift * 28 + (1 - lift) * (isNative3dMode ? 4 : 14));
+      setBoneWorldDelta(['R_Forearm', 'Forearm.R', 'RightForeArm'], -lift * 54, lift * 16, -lift * 64 + wave * lift * 15);
+      setBoneWorldDelta(['R_Hand', 'Hand.R', 'RightHand'], -lift * 10, lift * 14, wave * lift * 11);
 
       // Left arm (+X side): relaxed natural pose
       setBoneWorldDelta(['L_Upperarm', 'UpperArm.L', 'LeftArm'], -idleSwing, 0, isNative3dMode ? -4 : -14);
