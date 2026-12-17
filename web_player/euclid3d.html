@@ -528,8 +528,10 @@
       uExprBlinkTex: { value: faceSdfTex },
       uExprHappyTex: { value: faceSdfTex },
       uExprSpeakTex: { value: faceSdfTex },
+      uExprWorriedTex: { value: faceSdfTex },
+      uHasWorriedTex: { value: 0.0 },
       uExprWeights1: { value: new THREE.Vector4(0, 0, 0, 0) }, // (Blink_L, Blink_R, Smile_Eyes, Mouth_A)
-      uExprWeights2: { value: new THREE.Vector4(0, 0, 0, 0) }, // (Mouth_O, 0, 0, 0)
+      uExprWeights2: { value: new THREE.Vector4(0, 0, 0, 0) }, // (Mouth_O, Mouth_Sad, 0, 0)
     };
     let hasFaceExprPack = false;
 
@@ -580,6 +582,8 @@
         shader.uniforms.uExprBlinkTex = faceExprUniforms.uExprBlinkTex;
         shader.uniforms.uExprHappyTex = faceExprUniforms.uExprHappyTex;
         shader.uniforms.uExprSpeakTex = faceExprUniforms.uExprSpeakTex;
+        shader.uniforms.uExprWorriedTex = faceExprUniforms.uExprWorriedTex;
+        shader.uniforms.uHasWorriedTex = faceExprUniforms.uHasWorriedTex;
         shader.uniforms.uExprWeights1 = faceExprUniforms.uExprWeights1;
         shader.uniforms.uExprWeights2 = faceExprUniforms.uExprWeights2;
         shader.uniforms.uHasMetalTex = { value: pbrMetalTex ? 1.0 : 0.0 };
@@ -623,6 +627,8 @@
             uniform sampler2D uExprBlinkTex;
             uniform sampler2D uExprHappyTex;
             uniform sampler2D uExprSpeakTex;
+            uniform sampler2D uExprWorriedTex;
+            uniform float uHasWorriedTex;
             uniform vec4 uExprWeights1;
             uniform vec4 uExprWeights2;
             uniform float uHasMetalTex;
@@ -645,6 +651,7 @@
                 float eyeSmileW = uExprWeights1.z;
                 float mouthAW = uExprWeights1.w;
                 float mouthOW = uExprWeights2.x;
+                float mouthSadW = uExprWeights2.y;
                 float isEyeZone = smoothstep(0.41, 0.46, fuv.y);
                 float isMouthZone = 1.0 - isEyeZone;
                 if (eyeBlinkW > 0.004 && isEyeZone > 0.004) {
@@ -662,6 +669,10 @@
                 if (mouthOW > 0.004 && isMouthZone > 0.004) {
                   vec4 sO = texture2D(uExprSpeakTex, fuv);
                   diffuseColor.rgb = mix(diffuseColor.rgb, sO.rgb, clamp(sO.a * mouthOW * isMouthZone, 0.0, 1.0));
+                }
+                if (uHasWorriedTex > 0.5 && mouthSadW > 0.004 && isMouthZone > 0.004) {
+                  vec4 sW = texture2D(uExprWorriedTex, fuv);
+                  diffuseColor.rgb = mix(diffuseColor.rgb, sW.rgb, clamp(sW.a * mouthSadW * isMouthZone, 0.0, 1.0));
                 }
               }
             }
@@ -947,7 +958,7 @@
     };
     const nativeMorphCurrent = {
       Blink_L: 0, Blink_R: 0, Smile_Eyes: 0,
-      Mouth_A: 0, Mouth_O: 0, Mouth_Smile: 0,
+      Mouth_A: 0, Mouth_O: 0, Mouth_Smile: 0, Mouth_Sad: 0,
       Brow_Up: 0, Brow_Sad: 0, Brow_Angry: 0,
       Gaze_L: 0, Gaze_R: 0, Gaze_U: 0, Gaze_D: 0,
     };
@@ -962,8 +973,8 @@
       WinkLeft:      { label: '左眼眨眼', morphs: { Blink_L: 1.0, Mouth_Smile: 0.65 } },
       WinkRight:     { label: '右眼眨眼', morphs: { Blink_R: 1.0, Mouth_Smile: 0.65 } },
       Surprised:     { label: '元气惊讶', morphs: { Mouth_O: 1.0, Brow_Up: 1.0 } },
-      Worried:       { label: '委屈巴巴', morphs: { Brow_Sad: 1.0, Mouth_O: 0.45 } },
-      Angry:         { label: '傲娇生气', morphs: { Brow_Angry: 1.0, Mouth_A: 0.65 } },
+      Worried:       { label: '委屈巴巴', morphs: { Brow_Sad: 1.0, Mouth_Sad: 1.0 } },
+      Angry:         { label: '傲娇生气', morphs: { Brow_Angry: 1.0, Mouth_A: 1.0 } },
     };
 
     // Real-Time 60fps Cascading Damped Spring-Bone Physics State (TwinTails, Cyber-Tail, Fox Ears, SideLocks, Bangs!)
@@ -1304,21 +1315,47 @@
         for (let i = 0; i < ch.items.length; i++) {
           const st = ch.states[i];
           const frac = (i + 1) / ch.items.length;
-          const phase = i * (isTail ? 0.62 : 0.56);
+          const phase = i * (isTail ? 0.78 : 0.56);
           const whipGain = 0.50 + 1.15 * frac;
 
-          // 1) Organic travelling wave (living S-curve wag on CyberTail; airy breeze billow on hair & coat tails)
+          // 1) Organic travelling wave (living zero-clipping cat/fox S-wave on CyberTail; airy breeze on hair & coat tails)
           let targetZ = 0;
           let targetX = 0;
           let targetY = 0;
           if (isTail) {
-            const wagFreq = ch.breezeFreq * (1.0 + happyMood * 0.55 + (whipActive ? 0.45 : 0.0));
-            const wagAmp = ch.breezeAmp * tailWagGain * (1.0 + happyMood * 0.42);
-            // Travelling figure-8 S-wave visible from BOTH front and 3/4/back views!
-            targetZ = Math.sin(timeSec * wagFreq - phase) * wagAmp * (0.45 + 0.95 * frac)
-                    + physicsState.tailManual * 20.0 * (0.35 + 0.65 * frac);
-            targetX = (Math.cos(timeSec * wagFreq * 2.0 - phase * 1.1) * 0.48 + happyMood * 0.35) * wagAmp * (0.35 + 0.75 * frac);
-            targetY = Math.sin(timeSec * wagFreq - phase + 0.5) * wagAmp * 0.42 * frac;
+            const isWorriedMood = activeNativeExpr === 'Worried';
+            const isAngryMood = activeNativeExpr === 'Angry';
+            const isSurprisedMood = activeNativeExpr === 'Surprised';
+            const moodFreqMul = isAngryMood ? 1.55 : (happyMood > 0.3 ? (1.0 + happyMood * 0.62) : (isWorriedMood ? 0.68 : 1.0));
+            const wagFreq = ch.breezeFreq * (moodFreqMul + (whipActive ? 0.48 : 0.0));
+            const wagAmp = ch.breezeAmp * tailWagGain * (isAngryMood ? 1.25 : (1.0 + happyMood * 0.45) * (isWorriedMood ? 0.65 : 1.0));
+
+            // Balanced cumulative backward arch: lifts Tail_01..02 cleanly behind skirt (+19 deg),
+            // then relaxes Tail_04..06 into an airy horizontal S-curve with a cute +6 deg tip curl (NEVER curls into back/sleeve!)
+            const restArchX = [13, 6, 1, -3, -5, -3, 2, 4][i] ?? 0;
+            const moodBase = isSurprisedMood ? 5.0 : (happyMood * 3.5 + (isAngryMood ? 4.0 : 0.0) - (isWorriedMood ? 2.5 : 0.0));
+            const moodLiftX = i === 0 ? moodBase : (i === 1 ? moodBase * 0.55 : (i >= 6 ? moodBase * 0.35 : 0.0));
+
+            // Spontaneous playful cat-tail tip flick every ~2.5s (quick lively curl & snap on Tail_05..08!)
+            const flickCyc = ((timeSec * 0.40) % 1.0 + 1.0) % 1.0;
+            const tipFlick = (i >= 4 && flickCyc < 0.18)
+              ? Math.sin((flickCyc / 0.18) * Math.PI * 2.0) * 10.5 * ((i - 3) / 4.0) * tailWagGain
+              : 0.0;
+
+            // Dual-harmonic travelling S-wave (per-bone amplitude kept silky so 8-bone sum sweeps fluidly without kinking!)
+            const wave1 = Math.sin(timeSec * wagFreq - phase);
+            const wave2 = Math.sin(timeSec * (wagFreq * 1.68) - phase * 1.25 + 0.7) * 0.38;
+            const segZGain = [1.05, 0.95, 0.85, 0.78, 0.75, 0.85, 1.00, 1.15][i] ?? 0.9;
+            const centerBiasZ = i < 4 ? -3.0 : -2.0;
+            const sweepZ = centerBiasZ + (wave1 + wave2) * (wagAmp * 0.78) * segZGain
+                         + physicsState.tailManual * 12.0 * segZGain;
+            // Extra gentle backward lift on root ONLY when swinging toward +rz (right/front)
+            const skirtClearanceBoost = (i < 2) ? Math.max(0, sweepZ) * 0.18 : 0.0;
+            targetZ = sweepZ;
+            targetX = restArchX + moodLiftX + skirtClearanceBoost
+                    + Math.cos(timeSec * wagFreq * 1.45 - phase * 0.95) * (wagAmp * 0.34) * (0.35 + 0.65 * frac)
+                    + tipFlick;
+            targetY = Math.sin(timeSec * wagFreq - phase + 0.55) * (wagAmp * 0.45) * frac;
           } else {
             const gust = 1.0 + 0.35 * Math.sin(timeSec * 0.65 + ch.sideSign * 1.1);
             const wAmp = ch.breezeAmp * windGain * gust;
@@ -1359,11 +1396,20 @@
           st.vx = Math.max(-420, Math.min(420, st.vx + ax * safeDt));
           st.vz = Math.max(-480, Math.min(480, st.vz + az * safeDt));
           st.vy = Math.max(-320, Math.min(320, (st.vy || 0) + ay * safeDt));
-          const maxX = ch.maxX ?? 24;
-          const maxZ = ch.maxZ ?? 32;
-          st.rx = Math.max(-maxX, Math.min(maxX, st.rx + st.vx * safeDt));
-          st.rz = Math.max(-maxZ, Math.min(maxZ, st.rz + st.vz * safeDt));
-          st.ry = Math.max(-18, Math.min(18, (st.ry || 0) + st.vy * safeDt));
+          // One-way skirt collision floor on CyberTail: Tail_01..03 NEVER swing forward into dress; Tail_05..08 NEVER poke into hip!
+          let minX = -(ch.maxX ?? 24);
+          let maxX = ch.maxX ?? 24;
+          let minZ = -(ch.maxZ ?? 32);
+          let maxZ = ch.maxZ ?? 32;
+          if (isTail) {
+            minX = [9, 3, -3, -8, -12, -14, -14, -14][i] ?? -12;
+            maxX = [22, 16, 12, 10, 12, 15, 18, 20][i] ?? 16;
+            minZ = [-26, -22, -20, -18, -16, -16, -16, -16][i] ?? -18;
+            maxZ = [16, 14, 10, 6, 4, 4, 4, 4][i] ?? 6;
+          }
+          st.rx = Math.max(minX, Math.min(maxX, st.rx + st.vx * safeDt));
+          st.rz = Math.max(minZ, Math.min(maxZ, st.rz + st.vz * safeDt));
+          st.ry = Math.max(-22, Math.min(22, (st.ry || 0) + st.vy * safeDt));
           if (!Number.isFinite(st.rx) || !Number.isFinite(st.ry) || !Number.isFinite(st.rz)) {
             st.rx = st.ry = st.rz = st.vx = st.vy = st.vz = 0;
           }
@@ -1395,6 +1441,7 @@
           Mouth_A: Math.max(presetM.Mouth_A || 0, nativeFaceParams.ParamMouthOpenY),
           Mouth_O: presetM.Mouth_O || 0,
           Mouth_Smile: Math.max(presetM.Mouth_Smile || 0, Math.max(0, nativeFaceParams.ParamMouthForm)),
+          Mouth_Sad: Math.max(presetM.Mouth_Sad || 0, Math.max(0, -nativeFaceParams.ParamMouthForm)),
           Brow_Up: presetM.Brow_Up || 0,
           Brow_Sad: presetM.Brow_Sad || 0,
           Brow_Angry: presetM.Brow_Angry || 0,
@@ -1413,6 +1460,7 @@
           targets.Smile_Eyes = Math.max(trackData.ParamEyeLSmile ?? 0, trackData.ParamEyeRSmile ?? 0);
           targets.Mouth_A = Math.max(0, trackData.ParamMouthOpenY ?? 0);
           targets.Mouth_Smile = Math.max(0, trackData.ParamMouthForm ?? 0);
+          targets.Mouth_Sad = Math.max(0, -(trackData.ParamMouthForm ?? 0));
         }
         // Smile_Eyes supersedes Blink so lashes arch up cleanly without double-deforming!
         if (targets.Smile_Eyes > 0.1) {
@@ -1432,7 +1480,7 @@
             nativeMorphCurrent.Smile_Eyes,
             nativeMorphCurrent.Mouth_A
           );
-          faceExprUniforms.uExprWeights2.value.set(nativeMorphCurrent.Mouth_O, 0, 0, 0);
+          faceExprUniforms.uExprWeights2.value.set(nativeMorphCurrent.Mouth_O, nativeMorphCurrent.Mouth_Sad, 0, 0);
         }
         for (const mObj of nativeMorphMeshes) {
           const dict = mObj.morphTargetDictionary;
@@ -1812,6 +1860,12 @@
               faceExprUniforms.uExprBlinkTex.value = tB;
               faceExprUniforms.uExprHappyTex.value = tH;
               faceExprUniforms.uExprSpeakTex.value = tS;
+              if (em.worried_tex) {
+                try {
+                  faceExprUniforms.uExprWorriedTex.value = await loadExprTex(em.worried_tex);
+                  faceExprUniforms.uHasWorriedTex.value = 1.0;
+                } catch (_) {}
+              }
               faceExprUniforms.uHasFaceExpr.value = 1.0;
               hasFaceExprPack = true;
             }
