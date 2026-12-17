@@ -515,11 +515,24 @@
       uAxisXFront: { value: 0.0 },
     };
 
+    // Zero-clipping Native 3D Shader Face Expression Overlay (renders directly ON Head_Face behind 3D bangs!)
+    const faceExprUniforms = {
+      uHasFaceExpr: { value: 0.0 },
+      uFaceExprMeta: { value: new THREE.Vector4(-0.12, 1.16, 0.24, 0.145) }, // (x_min, y_min, span, z_front_min)
+      uExprBlinkTex: { value: faceSdfTex },
+      uExprHappyTex: { value: faceSdfTex },
+      uExprSpeakTex: { value: faceSdfTex },
+      uExprWeights1: { value: new THREE.Vector4(0, 0, 0, 0) }, // (Blink_L, Blink_R, Smile_Eyes, Mouth_A)
+      uExprWeights2: { value: new THREE.Vector4(0, 0, 0, 0) }, // (Mouth_O, 0, 0, 0)
+    };
+    let hasFaceExprPack = false;
+
     function patchBodyAnimeCel(mat, opts = false) {
       const cfg = typeof opts === 'boolean' ? { isHair: opts } : (opts || {});
       const isHairMesh = !!cfg.isHair;
       const isEyeMesh = !!cfg.isEye;
       const isSkinMesh = !!cfg.isSkin;
+      const isHeadFaceMesh = !!cfg.isHeadFace;
       const isGoldMesh = !!cfg.isGold;
       const isEmissiveMesh = !!cfg.isEmissive;
       const hairYMin = cfg.hairYMin ?? 0.76;
@@ -537,6 +550,11 @@
       const pbrMetalTex = (!isSkinMesh && !isEyeMesh) ? (mat.metalnessMap || null) : null;
       const useGoldSheen = isGoldMesh || !!pbrMetalTex;
 
+      // Anime faces look 10x silkier with clean smooth normals (no bumpy Tripo eye-rim normalMap creases!)
+      if (isHeadFaceMesh) {
+        mat.normalMap = null;
+      }
+
       // Kill ALL plastic/ceramic PBR specular glare (we compute our own crisp anime gold gleam in GLSL!)
       mat.roughness = 1.0;
       mat.metalness = 0.0;
@@ -550,6 +568,14 @@
         shader.uniforms.uIsEye = { value: isEyeMesh ? 1.0 : 0.0 };
         shader.uniforms.uIsSkin = { value: isSkinMesh ? 1.0 : 0.0 };
         shader.uniforms.uIsGold = { value: isGoldMesh ? 1.0 : 0.0 };
+        shader.uniforms.uIsHeadFace = { value: isHeadFaceMesh ? 1.0 : 0.0 };
+        shader.uniforms.uHasFaceExpr = faceExprUniforms.uHasFaceExpr;
+        shader.uniforms.uFaceExprMeta = faceExprUniforms.uFaceExprMeta;
+        shader.uniforms.uExprBlinkTex = faceExprUniforms.uExprBlinkTex;
+        shader.uniforms.uExprHappyTex = faceExprUniforms.uExprHappyTex;
+        shader.uniforms.uExprSpeakTex = faceExprUniforms.uExprSpeakTex;
+        shader.uniforms.uExprWeights1 = faceExprUniforms.uExprWeights1;
+        shader.uniforms.uExprWeights2 = faceExprUniforms.uExprWeights2;
         shader.uniforms.uHasMetalTex = { value: pbrMetalTex ? 1.0 : 0.0 };
         shader.uniforms.uMetalTex = { value: pbrMetalTex || faceSdfTex };
         shader.uniforms.uHairYRange = { value: new THREE.Vector2(hairYMin, hairYMax) };
@@ -575,6 +601,14 @@
             uniform float uIsEye;
             uniform float uIsSkin;
             uniform float uIsGold;
+            uniform float uIsHeadFace;
+            uniform float uHasFaceExpr;
+            uniform vec4 uFaceExprMeta;
+            uniform sampler2D uExprBlinkTex;
+            uniform sampler2D uExprHappyTex;
+            uniform sampler2D uExprSpeakTex;
+            uniform vec4 uExprWeights1;
+            uniform vec4 uExprWeights2;
             uniform float uHasMetalTex;
             uniform sampler2D uMetalTex;
             uniform vec2 uHairYRange;
@@ -584,7 +618,39 @@
             varying vec2 vHsrUv;
             vec3 gAnimeBodyLin;`
           )
-          .replace('#include <map_fragment>', `#include <map_fragment>\ngAnimeBodyLin = diffuseColor.rgb;`)
+          .replace(
+            '#include <map_fragment>',
+            `#include <map_fragment>
+            if (uIsHeadFace > 0.5 && uHasFaceExpr > 0.5 && vBindPosHsr.z > uFaceExprMeta.w) {
+              vec2 fuv = (vBindPosHsr.xy - uFaceExprMeta.xy) / max(uFaceExprMeta.z, 0.01);
+              if (fuv.x > 0.02 && fuv.x < 0.98 && fuv.y > 0.02 && fuv.y < 0.98) {
+                float sideL = smoothstep(0.47, 0.53, fuv.x);
+                float eyeBlinkW = mix(uExprWeights1.y, uExprWeights1.x, sideL);
+                float eyeSmileW = uExprWeights1.z;
+                float mouthAW = uExprWeights1.w;
+                float mouthOW = uExprWeights2.x;
+                float isEyeZone = smoothstep(0.41, 0.46, fuv.y);
+                float isMouthZone = 1.0 - isEyeZone;
+                if (eyeBlinkW > 0.004 && isEyeZone > 0.004) {
+                  vec4 sB = texture2D(uExprBlinkTex, fuv);
+                  diffuseColor.rgb = mix(diffuseColor.rgb, sB.rgb, clamp(sB.a * eyeBlinkW * isEyeZone, 0.0, 1.0));
+                }
+                if (eyeSmileW > 0.004 && isEyeZone > 0.004) {
+                  vec4 sH = texture2D(uExprHappyTex, fuv);
+                  diffuseColor.rgb = mix(diffuseColor.rgb, sH.rgb, clamp(sH.a * eyeSmileW * isEyeZone, 0.0, 1.0));
+                }
+                if (mouthAW > 0.004 && isMouthZone > 0.004) {
+                  vec4 sM = texture2D(uExprHappyTex, fuv);
+                  diffuseColor.rgb = mix(diffuseColor.rgb, sM.rgb, clamp(sM.a * mouthAW * isMouthZone, 0.0, 1.0));
+                }
+                if (mouthOW > 0.004 && isMouthZone > 0.004) {
+                  vec4 sO = texture2D(uExprSpeakTex, fuv);
+                  diffuseColor.rgb = mix(diffuseColor.rgb, sO.rgb, clamp(sO.a * mouthOW * isMouthZone, 0.0, 1.0));
+                }
+              }
+            }
+            gAnimeBodyLin = diffuseColor.rgb;`
+          )
           .replace(
             '#include <lights_fragment_end>',
             `#include <lights_fragment_end>
@@ -873,13 +939,13 @@
 
     const NATIVE_EXPR_PRESETS = {
       Neutral:       { label: '自然待机', morphs: {} },
-      GentleSmile:   { label: '温柔微笑', morphs: { Mouth_Smile: 0.35, Smile_Eyes: 0.18 } },
-      BigHappySmile: { label: '开心大笑', morphs: { Smile_Eyes: 1.0, Mouth_Smile: 0.92, Mouth_A: 0.25 } },
-      WinkLeft:      { label: '左眼眨眼', morphs: { Blink_L: 1.0, Mouth_Smile: 0.60 } },
-      WinkRight:     { label: '右眼眨眼', morphs: { Blink_R: 1.0, Mouth_Smile: 0.60 } },
-      Surprised:     { label: '元气惊讶', morphs: { Mouth_O: 0.88, Brow_Up: 1.0 } },
-      Worried:       { label: '委屈巴巴', morphs: { Brow_Sad: 1.0, Mouth_O: 0.28 } },
-      Angry:         { label: '傲娇生气', morphs: { Brow_Angry: 1.0, Mouth_A: 0.42 } },
+      GentleSmile:   { label: '温柔微笑', morphs: { Mouth_Smile: 0.45, Smile_Eyes: 0.0 } },
+      BigHappySmile: { label: '开心大笑', morphs: { Smile_Eyes: 1.0, Mouth_A: 1.0 } },
+      WinkLeft:      { label: '左眼眨眼', morphs: { Blink_L: 1.0, Mouth_Smile: 0.65 } },
+      WinkRight:     { label: '右眼眨眼', morphs: { Blink_R: 1.0, Mouth_Smile: 0.65 } },
+      Surprised:     { label: '元气惊讶', morphs: { Mouth_O: 1.0, Brow_Up: 1.0 } },
+      Worried:       { label: '委屈巴巴', morphs: { Brow_Sad: 1.0, Mouth_O: 0.45 } },
+      Angry:         { label: '傲娇生气', morphs: { Brow_Angry: 1.0, Mouth_A: 0.65 } },
     };
 
     // Real-Time 60fps Damped Spring-Bone Physics State (TwinTails, Cyber-Tail, Fox Ears, Bangs!)
@@ -1194,8 +1260,7 @@
         };
         if (stag && stag.smileEnv > 0.01) {
           targets.Smile_Eyes = Math.max(targets.Smile_Eyes, stag.smileEnv);
-          targets.Mouth_Smile = Math.max(targets.Mouth_Smile, stag.smileEnv * 0.92);
-          targets.Mouth_A = Math.max(targets.Mouth_A, stag.smileEnv * 0.25);
+          targets.Mouth_A = Math.max(targets.Mouth_A, stag.smileEnv);
         }
         if (trackData) {
           targets.Blink_L = 1.0 - (trackData.ParamEyeLOpen ?? 1.0);
@@ -1214,13 +1279,25 @@
         for (const key of Object.keys(nativeMorphCurrent)) {
           nativeMorphCurrent[key] += (targets[key] - nativeMorphCurrent[key]) * lerpK;
         }
+        // Sync shader-based zero-clipping Head_Face expression weights!
+        if (hasFaceExprPack) {
+          faceExprUniforms.uExprWeights1.value.set(
+            nativeMorphCurrent.Blink_L,
+            nativeMorphCurrent.Blink_R,
+            nativeMorphCurrent.Smile_Eyes,
+            nativeMorphCurrent.Mouth_A
+          );
+          faceExprUniforms.uExprWeights2.value.set(nativeMorphCurrent.Mouth_O, 0, 0, 0);
+        }
         for (const mObj of nativeMorphMeshes) {
           const dict = mObj.morphTargetDictionary;
           const inf = mObj.morphTargetInfluences;
           if (!dict || !inf) continue;
           for (const [mName, idx] of Object.entries(dict)) {
             if (mName in nativeMorphCurrent) {
-              inf[idx] = nativeMorphCurrent[mName];
+              // Avoid double-deforming jaw when shader-painted mouth overlay is active
+              const damp = (hasFaceExprPack && (mName === 'Mouth_A' || mName === 'Mouth_O')) ? 0.35 : 1.0;
+              inf[idx] = nativeMorphCurrent[mName] * damp;
             }
           }
         }
@@ -1541,7 +1618,39 @@
         }
 
         statusEl.textContent = isNative3dMode ? '正在加载原生 3D 二次元角色 (GLB)...' : '正在加载 3D 无脸素体与校准参数...';
-        if (!isNative3dMode) {
+        if (isNative3dMode) {
+          // Optional zero-clipping illustrator-painted shader face expression pack (face_expr_meta.json next to GLB!)
+          try {
+            const baseDirUrl = glbUrl.slice(0, glbUrl.lastIndexOf('/') + 1);
+            const emr = await fetch(baseDirUrl + 'face_expr_meta.json');
+            if (emr.ok) {
+              const em = await emr.json();
+              const tLoader = new THREE.TextureLoader();
+              const loadExprTex = async (fname) => {
+                const t = await tLoader.loadAsync(baseDirUrl + fname);
+                t.colorSpace = THREE.SRGBColorSpace;
+                t.minFilter = THREE.LinearMipmapLinearFilter;
+                t.magFilter = THREE.LinearFilter;
+                t.anisotropy = maxAniso;
+                t.wrapS = THREE.ClampToEdgeWrapping;
+                t.wrapT = THREE.ClampToEdgeWrapping;
+                t.needsUpdate = true;
+                return t;
+              };
+              const [tB, tH, tS] = await Promise.all([
+                loadExprTex(em.blink_tex || 'expr_blink_rgba.png'),
+                loadExprTex(em.happy_tex || 'expr_happy_rgba.png'),
+                loadExprTex(em.speak_tex || 'expr_speak_rgba.png'),
+              ]);
+              faceExprUniforms.uFaceExprMeta.value.set(em.x_min, em.y_min, em.span, em.z_front_min ?? 0.145);
+              faceExprUniforms.uExprBlinkTex.value = tB;
+              faceExprUniforms.uExprHappyTex.value = tH;
+              faceExprUniforms.uExprSpeakTex.value = tS;
+              faceExprUniforms.uHasFaceExpr.value = 1.0;
+              hasFaceExprPack = true;
+            }
+          } catch (_) {}
+        } else {
           try {
             const mr = await fetch(metaUrl);
             if (mr.ok) glbMeta = await mr.json();
@@ -1677,6 +1786,7 @@
                   isHair: isHairObj,
                   isEye: isEyeObj || mLow.includes('iris'),
                   isSkin: isSkinObj || mLow.includes('skin'),
+                  isHeadFace: nameLow.includes('head_face'),
                   isGold: isGoldObj,
                   isEmissive: isEmissiveMat,
                   hairYMin,
@@ -1688,8 +1798,8 @@
             obj.castShadow = !isFacialDetailObj;
             obj.receiveShadow = isNative3dMode ? (!isHairObj && !isFacialDetailObj && !nameLow.includes('head_face')) : (objIsFace || !isHairObj);
 
-            // Region-Aware Outline Suppression (@manaimovie: 目と口は控えめに)
-            const skipOutline = isFacialDetailObj || nameLow.includes('cyangem') || nameLow.includes('cyancharm') || nameLow.includes('tailcrystal') || nameLow.includes('garter_clasp') || nameLow.includes('hair_pin');
+            // Region-Aware Outline Suppression (@manaimovie: 目と口は控えめに — zero outline rings inside eye sockets on Head_Face!)
+            const skipOutline = isFacialDetailObj || (isNative3dMode && nameLow.includes('head_face')) || nameLow.includes('cyangem') || nameLow.includes('cyancharm') || nameLow.includes('tailcrystal') || nameLow.includes('garter_clasp') || nameLow.includes('hair_pin');
             if (!skipOutline) {
               const weightMul = isSkinObj ? 0.42 : (isGoldObj ? 0.65 : (isHairObj ? 1.05 : 0.92));
               meshesToOutline.push({ mesh: obj, weightMul });
